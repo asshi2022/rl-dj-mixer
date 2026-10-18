@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+*.egg-info/
+
+# Audio artifacts / large binaries
+*.wav
+*.mp3
+separated/
+experiments/
+
+# Rendered outputs
+waveform.png
+*highlight.mp3
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
