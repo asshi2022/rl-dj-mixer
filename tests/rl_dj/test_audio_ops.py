@@ -1,0 +1,35 @@
+import numpy as np
+from highlights_detector.rl_dj import audio_ops as ops
+
+
+def test_fit_length_crops_and_pads():
+    y = np.ones(10, dtype=np.float32)
+    assert len(ops.fit_length(y, 4)) == 4
+    padded = ops.fit_length(y, 15)
+    assert len(padded) == 15 and padded[-1] == 0.0
+
+
+def test_fade_curve_endpoints():
+    fin = ops.fade_curve(100, 0.0, 1.0, "in")
+    assert fin[0] < 0.05 and fin[-1] > 0.95
+    fout = ops.fade_curve(100, 0.0, 1.0, "out")
+    assert fout[0] > 0.95 and fout[-1] < 0.05
+
+
+def test_time_stretch_shortens_when_rate_gt_one():
+    y = np.sin(2 * np.pi * 220 * np.arange(22050) / 22050).astype(np.float32)
+    out = ops.time_stretch(y, 2.0)
+    assert len(out) < len(y)
+
+
+def test_three_band_eq_high_boost_increases_hf_energy():
+    sr = 22050
+    y = np.sin(2 * np.pi * 8000 * np.arange(sr) / sr).astype(np.float32)
+    boosted = ops.three_band_eq(y, sr, 0.0, 0.0, 12.0)
+    assert np.sqrt(np.mean(boosted ** 2)) > np.sqrt(np.mean(y ** 2))
+
+
+def test_peak_normalize_bounds():
+    y = np.array([2.0, -3.0, 1.0], dtype=np.float32)
+    out = ops.peak_normalize(y, 0.9)
+    assert np.max(np.abs(out)) <= 0.9 + 1e-6
