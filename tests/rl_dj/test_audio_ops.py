@@ -7,6 +7,7 @@ def test_fit_length_crops_and_pads():
     assert len(ops.fit_length(y, 4)) == 4
     padded = ops.fit_length(y, 15)
     assert len(padded) == 15 and padded[-1] == 0.0
+    assert padded.dtype == np.float32
 
 
 def test_fade_curve_endpoints():
@@ -27,9 +28,11 @@ def test_three_band_eq_high_boost_increases_hf_energy():
     y = np.sin(2 * np.pi * 8000 * np.arange(sr) / sr).astype(np.float32)
     boosted = ops.three_band_eq(y, sr, 0.0, 0.0, 12.0)
     assert np.sqrt(np.mean(boosted ** 2)) > np.sqrt(np.mean(y ** 2))
+    assert boosted.dtype == np.float32
 
 
 def test_peak_normalize_bounds():
     y = np.array([2.0, -3.0, 1.0], dtype=np.float32)
     out = ops.peak_normalize(y, 0.9)
     assert np.max(np.abs(out)) <= 0.9 + 1e-6
+    assert out.dtype == np.float32
