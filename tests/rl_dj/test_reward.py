@@ -1,7 +1,7 @@
 import numpy as np
 from highlights_detector.rl_dj.recipe import Recipe, LANES
 from highlights_detector.rl_dj.render import RenderResult
-from highlights_detector.rl_dj.reward import evaluate
+from highlights_detector.rl_dj.reward import evaluate, _energy_score
 
 SR = 22050
 
@@ -50,3 +50,22 @@ def test_higher_highlight_score_raises_reward():
     low = evaluate(_result(a, b), _recipe(), 0.1)["final_reward"]
     high = evaluate(_result(a, b), _recipe(), 0.9)["final_reward"]
     assert high > low
+
+
+def _ramp_signal(rise_at, sr=SR):
+    n = sr * 4
+    base = (0.2 * np.sin(2 * np.pi * 220 * np.arange(n) / sr)).astype(np.float32)
+    env = np.ones(n, dtype=np.float32)
+    start = int(rise_at * n)
+    end = min(n, start + int(0.5 * sr))
+    env[start:end] = np.linspace(1.0, 3.0, end - start)
+    env[end:] = 3.0
+    return (base * env).astype(np.float32)
+
+
+def test_energy_build_in_landing_not_penalized_more_than_midwindow():
+    # A rising energy build in the final 25% (a "drop") should score no worse
+    # than the same build placed mid-window, which the asymmetric term penalizes.
+    tail = _energy_score(_ramp_signal(0.8), SR)
+    mid = _energy_score(_ramp_signal(0.4), SR)
+    assert tail >= mid
