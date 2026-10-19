@@ -33,3 +33,12 @@ def test_render_peak_bounded(synth_lanes, sr):
     r = Recipe.random(np.random.default_rng(5), 1, 1)
     res = render(r, a, b, 120.0, 120.0, sr)
     assert np.max(np.abs(res.mix)) <= 0.99
+
+
+def test_render_lanes_sum_to_mix(synth_lanes, sr):
+    a, b = synth_lanes
+    r = Recipe.random(np.random.default_rng(7), 1, 1)
+    res = render(r, a, b, 120.0, 120.0, sr)
+    recon = sum(res.a_lanes.values()) + sum(res.b_lanes.values())
+    assert np.allclose(recon, res.mix, atol=1e-5)
+    assert np.max(np.abs(res.mix)) <= 0.99

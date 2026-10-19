@@ -47,7 +47,11 @@ def render(recipe, a_lanes, b_lanes, bpm_a, bpm_b, sr) -> RenderResult:
         yb = yb * ops.fade_curve(window_n, sb.fade_start, sb.fade_end, "in")
         b_out[lane] = yb.astype(np.float32)
 
-    mix = ops.peak_normalize(
-        sum(a_out.values()) + sum(b_out.values()), peak=0.98
-    )
+    raw_mix = sum(a_out.values()) + sum(b_out.values())
+    peak = float(np.max(np.abs(raw_mix))) + 1e-9
+    scale = 0.98 / peak if peak > 0.98 else 1.0
+    if scale != 1.0:
+        a_out = {lane: (y * scale).astype(np.float32) for lane, y in a_out.items()}
+        b_out = {lane: (y * scale).astype(np.float32) for lane, y in b_out.items()}
+    mix = (raw_mix * scale).astype(np.float32)
     return RenderResult(mix=mix, a_lanes=a_out, b_lanes=b_out, sr=sr)
