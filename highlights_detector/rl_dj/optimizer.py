@@ -1,0 +1,34 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from .experiments import save_experiment
+from .recipe import Recipe
+from .render import render
+from .reward import evaluate
+
+
+@dataclass
+class Best:
+    recipe: Recipe
+    metrics: dict
+    mix: np.ndarray
+    reward: float
+
+
+def random_search(a_lanes, b_lanes, bpm_a, bpm_b, sr, entry_scores, exit_scores,
+                  n_samples, seed=0, save_root=None) -> Best:
+    rng = np.random.default_rng(seed)
+    best = None
+    for _ in range(n_samples):
+        recipe = Recipe.random(rng, len(exit_scores), len(entry_scores))
+        result = render(recipe, a_lanes, b_lanes, bpm_a, bpm_b, sr)
+        metrics = evaluate(result, recipe, entry_scores[recipe.entry_choice])
+        if save_root is not None:
+            save_experiment(save_root, recipe, metrics, result.mix, sr)
+        reward = metrics["final_reward"]
+        if best is None or reward > best.reward:
+            best = Best(recipe=recipe, metrics=metrics, mix=result.mix, reward=reward)
+    return best
