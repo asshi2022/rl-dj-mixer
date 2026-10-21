@@ -24,6 +24,8 @@ def three_band_eq(y, sr, low_db, mid_db, high_db, low_cross=200.0, high_cross=40
     mid = _filter(y, sr, "band", [low_cross, high_cross])
     g = lambda db: 10.0 ** (db / 20.0)
     out = g(low_db) * low + g(mid_db) * mid + g(high_db) * high
+    # Note: overlapping order-4 Butterworth bands do not perfectly reconstruct the input;
+    # mild ripple at 200 Hz / 4000 Hz crossovers is expected and self-consistent for optimization.
     return out.astype(np.float32)
 
 

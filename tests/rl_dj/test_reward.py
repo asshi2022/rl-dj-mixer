@@ -69,3 +69,13 @@ def test_energy_build_in_landing_not_penalized_more_than_midwindow():
     tail = _energy_score(_ramp_signal(0.8), SR)
     mid = _energy_score(_ramp_signal(0.4), SR)
     assert tail >= mid
+
+
+def test_loudness_score_falls_back_without_pyloudnorm(monkeypatch):
+    import sys
+    from highlights_detector.rl_dj.reward import _loudness_score
+    monkeypatch.setitem(sys.modules, "pyloudnorm", None)  # forces ImportError in the try-branch
+    sig = (0.2 * np.sin(2 * np.pi * 220 * np.arange(SR * 2) / SR)).astype(np.float32)
+    score = _loudness_score(sig, SR)
+    assert isinstance(score, float)
+    assert 0.0 < score <= 1.0
