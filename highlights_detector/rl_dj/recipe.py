@@ -8,6 +8,8 @@ LANES = ("vocals", "drums", "bass", "other")
 LENGTH_CHOICES = (4, 8, 16)
 TEMPO_PLANS = ("A", "B", "mid")
 BEATS_PER_BAR = 4
+MAX_EXITS = 8
+MAX_ENTRIES = 3
 
 
 @dataclass(frozen=True)
