@@ -17,7 +17,7 @@ def _click(freq, n, amp):
     return amp * np.sin(2 * np.pi * freq * t) * np.exp(-t * 60)
 
 
-def test_librosa_grid_on_accented_click_track():
+def _click_track():
     dur, bpm = 30, 120
     spb = 60 / bpm
     y = np.zeros(int(dur * SR))
@@ -38,7 +38,13 @@ def test_librosa_grid_on_accented_click_track():
             y[i:i + len(c)] += c[: len(y) - i]
         k += 1
         t += spb
+    return y, low
+
+
+def test_librosa_grid_on_accented_click_track():
+    y, low = _click_track()
     g = detect_grid(None, "librosa", y, SR, low)
+    assert g.backend == "librosa"
     assert abs(g.bpm - 120) < 2
     assert abs(((g.downbeats[0] - 0.5 + 1.0) % 2.0) - 1.0) < 0.05
     assert abs(np.median(np.diff(g.downbeats)) - 2.0) < 0.05
@@ -63,3 +69,22 @@ def test_beat_this_smoke():
     g = detect_grid("test.mp3")
     assert 80 < g.bpm < 92
     assert len(g.downbeats) > 20
+    assert g.backend == "beat_this"
+
+
+def test_auto_falls_back_with_warning(monkeypatch):
+    from highlights_detector.rl_dj import beatgrid
+
+    def boom(path):
+        raise RuntimeError("no model")
+
+    monkeypatch.setattr(beatgrid, "_beat_this", boom)
+    y, low = _click_track()
+    with pytest.warns(UserWarning, match="beat_this failed"):
+        g = detect_grid(None, "auto", y, SR, low)
+    assert g.backend == "librosa"
+
+
+def test_silence_raises_too_few_beats():
+    with pytest.raises(ValueError, match="too few beats"):
+        detect_grid(None, "librosa", np.zeros(2 * SR), SR, None)

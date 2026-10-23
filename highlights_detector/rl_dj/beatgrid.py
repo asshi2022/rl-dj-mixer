@@ -1,6 +1,7 @@
 """Beat/downbeat grid: beat_this (GPU) with a librosa fallback, plus tempo folding."""
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -16,6 +17,7 @@ class BeatGrid:
     beats: np.ndarray
     downbeats: np.ndarray
     bpm: float
+    backend: str = "librosa"
 
 
 def _bpm_from_beats(beats: np.ndarray) -> float:
@@ -40,7 +42,7 @@ def _beat_this(audio_path: str) -> BeatGrid:
     downbeats = np.asarray(downbeats, dtype=float)
     if len(beats) < 2:
         raise RuntimeError("beat_this found no beats")
-    return BeatGrid(beats, downbeats, _bpm_from_beats(beats))
+    return BeatGrid(beats, downbeats, _bpm_from_beats(beats), "beat_this")
 
 
 def _librosa_grid(y, sr, low_y) -> BeatGrid:
@@ -50,7 +52,7 @@ def _librosa_grid(y, sr, low_y) -> BeatGrid:
     beats = librosa.frames_to_time(frames, sr=sr, hop_length=_HOP)
     beats = np.asarray(beats, dtype=float)
     if len(beats) < 2:
-        return BeatGrid(beats, beats.copy(), _bpm_from_beats(beats))
+        raise ValueError("too few beats detected")
     env = librosa.onset.onset_strength(y=y if low_y is None else low_y, sr=sr, hop_length=_HOP)
     env_t = librosa.frames_to_time(np.arange(len(env)), sr=sr, hop_length=_HOP)
     vals = np.interp(beats, env_t, env)
@@ -60,17 +62,20 @@ def _librosa_grid(y, sr, low_y) -> BeatGrid:
         score = float(sel.mean()) if len(sel) else -np.inf
         if score > best_score:
             best, best_score = p, score
-    return BeatGrid(beats, beats[best::4].copy(), _bpm_from_beats(beats))
+    return BeatGrid(beats, beats[best::4].copy(), _bpm_from_beats(beats), "librosa")
 
 
 def detect_grid(audio_path, backend="auto", y=None, sr=None, low_y=None) -> BeatGrid:
     if backend == "auto":
         try:
             return _beat_this(audio_path)
-        except Exception:
+        except Exception as error:
+            warnings.warn(f"beat_this failed, falling back to librosa: {error!r}")
             backend = "librosa"
     if backend != "librosa":
         raise ValueError(f"unknown backend {backend!r}")
+    if y is not None and sr is None:
+        raise ValueError("sr is required when y is given")
     if y is None:
         import librosa
 
