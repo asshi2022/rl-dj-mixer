@@ -24,3 +24,5 @@ Thumbs.db
 # Brainstorm companion
 .superpowers/
 data/
+cache/
+tools/

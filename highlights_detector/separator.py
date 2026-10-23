@@ -23,6 +23,22 @@ class DemucsSeparator:
 
         return str(vocals), str(drums)
 
+    STEMS = ("vocals", "drums", "bass", "other")
+
+    def stem_dir(self, song_file: str) -> Path:
+        """Directory holding all 4 stems; runs Demucs if any is missing."""
+        song_path = Path(song_file)
+        directory = song_path.parent / "separated" / self.MODEL / song_path.stem
+
+        if not all((directory / f"{s}.wav").exists() for s in self.STEMS):
+            self._run_demucs(song_path)
+
+        for stem in self.STEMS:
+            path = directory / f"{stem}.wav"
+            if not path.exists():
+                raise FileNotFoundError(path)
+        return directory
+
     def _stem_paths(self, song_path: Path) -> tuple[Path, Path]:
         stem_dir = song_path.parent / "separated" / self.MODEL / song_path.stem
         return stem_dir / "vocals.wav", stem_dir / "drums.wav"

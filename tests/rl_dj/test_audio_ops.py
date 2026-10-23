@@ -36,3 +36,21 @@ def test_peak_normalize_bounds():
     out = ops.peak_normalize(y, 0.9)
     assert np.max(np.abs(out)) <= 0.9 + 1e-6
     assert out.dtype == np.float32
+
+
+def test_fade_in_reaches_exactly_one():
+    env = ops.fade_curve(100, 0.2, 0.6, "in")
+    assert env[60] == 1.0 and env[-1] == 1.0 and env[19] == 0.0
+
+
+def test_fade_out_reaches_exactly_zero():
+    env = ops.fade_curve(100, 0.2, 0.6, "out")
+    assert env[19] == 1.0 and env[60] == 0.0
+    assert np.all(np.diff(env) <= 0)
+
+
+def test_fade_full_span_reaches_endpoints():
+    fin = ops.fade_curve(100, 0.0, 1.0, "in")
+    fout = ops.fade_curve(100, 0.0, 1.0, "out")
+    assert fin[0] == 0.0 and fin[-1] == 1.0
+    assert fout[0] == 1.0 and fout[-1] == 0.0

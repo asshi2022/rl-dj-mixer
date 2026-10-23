@@ -65,8 +65,11 @@ class FeatureExtractor:
         vocals_file: str,
         drums_file: str,
     ) -> list[SegmentFeatures]:
-        signals = self._build_signals(song_file, vocals_file, drums_file)
         segments = self._detect_speech(vocals_file)
+        if not segments:
+            return []  # instrumental track: no vocal-based candidates
+
+        signals = self._build_signals(song_file, vocals_file, drums_file)
 
         features: list[SegmentFeatures] = []
         prev_end = None
@@ -119,9 +122,6 @@ class FeatureExtractor:
             self._vad_model,
             sampling_rate=target_sr,
         )
-
-        if not segments:
-            raise RuntimeError("No vocals detected")
 
         return segments
 

@@ -31,17 +31,18 @@ def three_band_eq(y, sr, low_db, mid_db, high_db, low_cross=200.0, high_cross=40
 
 def fade_curve(n: int, start_frac: float, end_frac: float, direction: str) -> np.ndarray:
     env = np.zeros(n, dtype=np.float32)
-    s = int(np.clip(start_frac, 0.0, 1.0) * n)
+    s = min(int(np.clip(start_frac, 0.0, 1.0) * n), n - 1)
     e = int(np.clip(end_frac, 0.0, 1.0) * n)
     if e <= s:
         e = min(n, s + 1)
-    ramp = np.linspace(0.0, 1.0, e - s, endpoint=False, dtype=np.float32)
+    last = min(e, n - 1)  # ramp endpoints inclusive: env[last] is exactly 1.0 / 0.0
+    ramp = np.linspace(0.0, 1.0, last - s + 1, dtype=np.float32)
     if direction == "in":
-        env[s:e] = ramp
-        env[e:] = 1.0
+        env[s:last + 1] = ramp
+        env[last + 1:] = 1.0
     else:  # "out"
         env[:s] = 1.0
-        env[s:e] = 1.0 - ramp
+        env[s:last + 1] = 1.0 - ramp
     return env
 
 
