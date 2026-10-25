@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from highlights_detector.rl_dj import render as render_mod
+from highlights_detector.rl_dj.beatgrid import MAX_STRETCH
 from highlights_detector.rl_dj.pitch import pitch_available
 from highlights_detector.rl_dj.recipe import LANES
 from highlights_detector.rl_dj.render import PairContext, RenderResult, render_window
@@ -185,19 +186,93 @@ def test_post_roll_clamped_at_b_end(track_factory):
     assert len(res.mix) == res.window_n + res.post_n
 
 
-def test_stretched_a_is_cached(track_factory):
+def test_stretched_a_is_cached(track_factory, monkeypatch):
     a, b = _pair(track_factory, a_kw=dict(bpm=125.0, n_bars=40))
     ctx = PairContext.build(a, b)
     r1 = render_window(make_recipe(length_bars=4), ctx)
     calls = []
     orig = render_mod.stretch_to_length
-    render_mod.stretch_to_length = lambda *args, **kw: calls.append(1) or orig(*args, **kw)
-    try:
-        r2 = render_window(make_recipe(length_bars=4, a=flat_lane(eq=EQ)), ctx)
-    finally:
-        render_mod.stretch_to_length = orig
+    monkeypatch.setattr(render_mod, "stretch_to_length",
+                        lambda *args, **kw: calls.append(1) or orig(*args, **kw))
+    r2 = render_window(make_recipe(length_bars=4, a=flat_lane(eq=EQ)), ctx)
     assert calls == []
     assert len(r1.mix) == len(r2.mix)
+
+
+def test_cache_is_lru(track_factory, monkeypatch):
+    """A cache hit refreshes recency: the oldest *unused* segment is evicted."""
+    monkeypatch.setattr(render_mod, "CACHE_MAX", 2)
+    a, b = _pair(track_factory)
+    ctx = PairContext.build(a, b)
+
+    def a_keys():
+        return [k[:2] for k in ctx.a_cache]
+
+    render_window(make_recipe(length_bars=4), ctx)
+    render_window(make_recipe(length_bars=8), ctx)
+    render_window(make_recipe(length_bars=4), ctx)  # hit: (0, 4) becomes most recent
+    render_window(make_recipe(length_bars=16), ctx)  # evicts (0, 8), not (0, 4)
+    assert a_keys() == [(0, 4), (0, 16)]
+    b_keys = [k[:2] for k in ctx.b_cache]
+    assert b_keys == [(0, 4), (0, 16)]
+
+
+def test_half_tempo_a_bounds_length_in_its_own_bars(track_factory, monkeypatch):
+    """m = 0.5: L bars of B need 2L bars of A; L shrinks and A is not over-stretched."""
+    a, b = _pair(track_factory, a_kw=dict(bpm=140.0, exits=(24,)),
+                 b_kw=dict(bpm=70.0, n_bars=24, entries=(16,)))
+    ctx = PairContext.build(a, b)
+    assert ctx.m == 0.5
+    seen = []
+    orig = render_mod._span
+    monkeypatch.setattr(render_mod, "_span",
+                        lambda c, t, full, s0, n: (seen.append((t is a, n)), orig(c, t, full, s0, n))[1])
+    res = render_window(make_recipe(length_bars=8), ctx)
+    assert res.length_bars == 4  # 8 A bars after the exit = 4 B bars
+    n_src = [n for is_a, n in seen if is_a][0]
+    assert abs(n_src / res.window_n - ctx.ratio) <= MAX_STRETCH
+    assert n_src / res.window_n == pytest.approx(1.0 / ctx.ratio, abs=1e-3)
+
+
+def test_small_tempo_difference_is_still_stretched(track_factory, monkeypatch):
+    """n_src / window_n = 1.0008 over 30 s is 24 ms of drift: it must be stretched."""
+    bpm_b = 128.0
+    a, b = _pair(track_factory, a_kw=dict(bpm=bpm_b / 1.0008, n_bars=48, exits=(24,)),
+                 b_kw=dict(bpm=bpm_b, n_bars=48, entries=(24,)))
+    ctx = PairContext.build(a, b)
+    calls = []
+    orig = render_mod.stretch_to_length
+    monkeypatch.setattr(render_mod, "stretch_to_length",
+                        lambda y, sr, n, q: (calls.append((len(y), n)), orig(y, sr, n, q))[1])
+    res = render_window(make_recipe(length_bars=16), ctx)
+    assert abs(res.window_n / SR - 30.0) < 1e-3
+    assert calls, "a 24 ms mismatch must not skip the stretch"
+    n_src, n_out = calls[0]
+    assert n_out == res.window_n
+    assert n_src / n_out == pytest.approx(1.0008, abs=1e-4)
+    # the mapping puts A's last window beat on B's last beat before the landing (within 2 ms)
+    i = a.exits[0].bar
+    k = int(np.argmin(np.abs(a.beats - a.downbeats[i])))
+    nb = 4 * res.length_bars
+    src_beat = (a.beats[k + nb - 1] - a.beats[k]) * SR
+    out_beat = src_beat * n_out / n_src
+    assert abs(out_beat - (res.window_n - res.bar_n / 4)) <= 0.002 * SR
+    # and the low-level stretch really changes the length at this rate
+    y = np.random.default_rng(0).standard_normal(SR).astype(np.float32)
+    assert len(render_mod.ops.time_stretch(y, 1.0008)) != len(y)
+
+
+def test_a_start_is_unequalised(track_factory):
+    """w_a = 0 at the window start: A there is raw A x fade gain (Task 10 start seam)."""
+    a, b = _pair(track_factory)
+    ctx = PairContext.build(a, b)
+    rec = make_recipe(a=flat_lane(eq=(-12.0, -6.0, 3.0), fade=(0.5, 1.0)))
+    res = render_window(rec, ctx)
+    s0 = round(res.a_start_s * SR)
+    for lane in LANES:
+        raw = ctx.a_lanes[lane][s0:s0 + 10]  # fade gain is 1 before fade_start
+        assert res.a_lanes[lane][0] == raw[0]
+        np.testing.assert_allclose(res.a_lanes[lane][:10], raw, atol=1e-5)
 
 
 def test_render_is_deterministic(track_factory):
@@ -258,3 +333,33 @@ def test_a_cache_respects_window_length(track_factory):
         assert len(res.mix) == res.window_n + res.post_n
         for lane in LANES:
             assert len(res.a_lanes[lane]) == len(res.mix)
+
+
+@needs_rb
+def test_final_mode_stereo_stretch_and_key_shift(track_factory):
+    a = track_factory(name="a", sr=44100, stereo=True, bpm=125.0, n_bars=24, exits=(8,),
+                      clicks=True)
+    b = track_factory(name="b", sr=44100, stereo=True, n_bars=24, entries=(12,))
+    ctx = PairContext.build(a, b, sr=44100, mono=False, quality="final")
+    assert ctx.beatmatched and ctx.a_lanes is None
+    res = render_window(make_recipe(key_shift=1, a=flat_lane(fade=(0.875, 1.0))), ctx)
+    sr = 44100
+    j = b.entries[0].bar
+    landing = round(b.downbeats[j] * sr)
+    assert res.mix.shape == (res.window_n + res.post_n, 2)
+    for lane in LANES:
+        assert res.a_lanes[lane].shape == res.mix.shape
+        assert res.b_lanes[lane].shape == res.mix.shape
+    assert res.window_n == landing - round(b.downbeats[j - 4] * sr)
+    assert abs(res.window_n - 4 * 2.0 * sr) <= 1
+    assert round(res.b_landing_s * sr) == landing
+    assert res.b_landing_s - res.b_start_s == pytest.approx(res.window_n / sr, abs=1 / sr)
+    # A (stretched by rubberband) keeps its clicks on B's beats up to the landing
+    e = np.square(res.a_lanes["drums"][: res.window_n, 0].astype(np.float64))
+    beat_n = res.bar_n / 4
+    half = int(beat_n / 4)
+    for k in range(1, 4 * res.length_bars):
+        c = int(round(k * beat_n))
+        seg = e[c - half:c + half]
+        centroid = c - half + float(np.sum(np.arange(len(seg)) * seg) / seg.sum())
+        assert abs(centroid - c) <= 0.010 * sr, (k, (centroid - c) / sr)

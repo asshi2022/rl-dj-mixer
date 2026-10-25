@@ -7,7 +7,7 @@ from scipy.signal import butter, sosfilt
 
 def time_stretch(y: np.ndarray, rate: float) -> np.ndarray:
     y = np.asarray(y, dtype=np.float32)
-    if abs(rate - 1.0) < 1e-3 or len(y) == 0:
+    if rate == 1.0 or len(y) == 0:  # callers decide when a tiny rate change is worth it
         return y
     return librosa.effects.time_stretch(y, rate=rate).astype(np.float32)
 

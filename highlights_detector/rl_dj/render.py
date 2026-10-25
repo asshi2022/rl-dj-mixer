@@ -9,6 +9,8 @@ sample ``window_n`` with no tempo jump. Two bars of plain B follow as post-roll.
 """
 from __future__ import annotations
 
+import math
+from collections import OrderedDict
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -23,8 +25,10 @@ POST_ROLL_BARS = 2
 FALLBACK_BARS = 4
 FALLBACK_LOW_LANES = ("drums", "bass")
 FALLBACK_LOW_END = 0.5  # A's drums/bass are gone by mid-window on the fallback path
-CACHE_MAX = 24  # segments per cache; small at search rate, a handful of keys in practice
-_SAME_RATE = 1e-3  # |n_src / n_out - 1| below this: no stretch, just fit the length
+# LRU size per cache. Task 9's search samples only the top 4 (exit, entry) pairs:
+# <= 12 A keys (4 exits x 3 L) and <= 27 B keys (3 entries x 3 L x 3 shifts).
+CACHE_MAX = 32
+SAME_LENGTH_S = 0.002  # skip the stretch only when A's span is within 2 ms of the window
 
 
 @dataclass
@@ -61,8 +65,8 @@ class PairContext:
     mono: bool = True
     # (exit_choice, L, window_n) -> (lanes, start sample): window_n follows B's grid, so two
     # entries with the same L can need different stretch targets
-    a_cache: dict = field(default_factory=dict, repr=False)
-    b_cache: dict = field(default_factory=dict, repr=False)  # (entry_choice, L, shift) -> lanes
+    a_cache: OrderedDict = field(default_factory=OrderedDict, repr=False)
+    b_cache: OrderedDict = field(default_factory=OrderedDict, repr=False)  # (entry, L, shift)
 
     @classmethod
     def build(cls, a: TrackAnalysis, b: TrackAnalysis, sr: int = SEARCH_SR, mono: bool = True,
@@ -106,9 +110,17 @@ def _median_bar_s(t: TrackAnalysis) -> float:
     return BEATS_PER_BAR * 60.0 / t.bpm
 
 
-def _put(cache: dict, key, value) -> None:
-    if len(cache) >= CACHE_MAX:
-        cache.pop(next(iter(cache)))
+def _get(cache: OrderedDict, key):
+    """LRU lookup: a hit becomes the most recently used entry."""
+    if key not in cache:
+        return None
+    cache.move_to_end(key)
+    return cache[key]
+
+
+def _put(cache: OrderedDict, key, value) -> None:
+    while len(cache) >= CACHE_MAX:
+        cache.popitem(last=False)  # least recently used
     cache[key] = value
 
 
@@ -124,8 +136,9 @@ def _span(ctx: PairContext, track: TrackAnalysis, full: dict | None, start_n: in
 def _a_segment(ctx: PairContext, exit_choice: int, L: int, window_n: int):
     """A's tail for the window (window_n samples per lane) and its start sample in A."""
     key = (exit_choice, L, window_n)
-    if key in ctx.a_cache:
-        return ctx.a_cache[key]
+    hit = _get(ctx.a_cache, key)
+    if hit is not None:
+        return hit
     a, sr = ctx.a, ctx.sr
     i = a.exits[exit_choice].bar
     if not ctx.beatmatched:  # fallback: unstretched from the exit downbeat
@@ -140,11 +153,11 @@ def _a_segment(ctx: PairContext, exit_choice: int, L: int, window_n: int):
         else:  # extrapolate past the last beat with the median inter-beat interval
             ibi = float(np.median(np.diff(beats))) if len(beats) >= 2 else 60.0 / a.bpm
             t1 = float(beats[-1]) + (k + nb - (len(beats) - 1)) * ibi
-        t1 = min(t1, float(a.duration))
+        # no clamp to A's duration: _span zero-pads, so the stretch factor stays at ratio
         s0 = int(round(beats[k] * sr))
         n_src = max(1, int(round(t1 * sr)) - s0)
         src = _span(ctx, a, ctx.a_lanes, s0, n_src)
-        if abs(n_src / window_n - 1.0) < _SAME_RATE:
+        if abs(n_src - window_n) <= int(round(SAME_LENGTH_S * sr)):
             lanes = {lane: _fit(y, window_n) for lane, y in src.items()}
         else:
             lanes = {lane: _fit(stretch_to_length(y, sr, window_n, ctx.quality), window_n)
@@ -158,8 +171,9 @@ def _b_segment(ctx: PairContext, entry_choice: int, L: int, key_shift: int, star
                n: int) -> dict:
     """B's lead-in + post-roll (n samples from start_n), pitch-shifted as one piece."""
     key = (entry_choice, L, key_shift)
-    if key in ctx.b_cache:
-        return ctx.b_cache[key]
+    hit = _get(ctx.b_cache, key)
+    if hit is not None:
+        return hit
     lanes = _span(ctx, ctx.b, ctx.b_lanes, start_n, n)
     if key_shift != 0:
         if not pitch_available():
@@ -192,7 +206,8 @@ def render_window(recipe: Recipe, ctx: PairContext) -> RenderResult:
     i = a.exits[recipe.exit_choice].bar
     j = b.entries[recipe.entry_choice].bar
     if ctx.beatmatched:
-        L = effective_length(recipe.length_bars, j, a.n_bars - i)
+        # A needs L / m of its own bars to cover L bars of B
+        L = effective_length(recipe.length_bars, j, math.floor((a.n_bars - i) * ctx.m))
     else:
         L = FALLBACK_BARS
     if j < L:
