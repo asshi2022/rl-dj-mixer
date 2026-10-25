@@ -14,7 +14,7 @@ def time_stretch(y: np.ndarray, rate: float) -> np.ndarray:
 
 def _filter(y, sr, btype, cutoff):
     sos = butter(4, cutoff, btype=btype, fs=sr, output="sos")
-    return sosfilt(sos, y)
+    return sosfilt(sos, y, axis=0)  # time is axis 0: mono (n,) and stereo (n, ch)
 
 
 def three_band_eq(y, sr, low_db, mid_db, high_db, low_cross=200.0, high_cross=4000.0):

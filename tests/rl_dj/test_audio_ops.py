@@ -54,3 +54,14 @@ def test_fade_full_span_reaches_endpoints():
     fout = ops.fade_curve(100, 0.0, 1.0, "out")
     assert fin[0] == 0.0 and fin[-1] == 1.0
     assert fout[0] == 1.0 and fout[-1] == 0.0
+
+
+def test_three_band_eq_stereo_filters_each_channel():
+    sr = 22050
+    rng = np.random.default_rng(1)
+    left = rng.standard_normal(sr).astype(np.float32)
+    right = rng.standard_normal(sr).astype(np.float32)
+    out = ops.three_band_eq(np.stack([left, right], axis=1), sr, -6.0, 0.0, 3.0)
+    assert out.shape == (sr, 2)
+    np.testing.assert_allclose(out[:, 0], ops.three_band_eq(left, sr, -6.0, 0.0, 3.0), atol=1e-6)
+    np.testing.assert_allclose(out[:, 1], ops.three_band_eq(right, sr, -6.0, 0.0, 3.0), atol=1e-6)
