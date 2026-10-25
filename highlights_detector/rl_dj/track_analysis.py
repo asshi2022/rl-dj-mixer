@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -13,12 +14,13 @@ from .beatgrid import detect_grid
 from .keys import camelot, detect_key
 from .recipe import LANES, MAX_ENTRIES, MAX_EXITS
 
-ANALYSIS_VERSION = "1"
+ANALYSIS_VERSION = "2"
 SEARCH_SR = 22050
 PHRASE_BARS = 8
 LEAD_IN_BARS = 4  # an entry needs at least this many bars of B before it
 TAIL_BARS = 4  # an exit needs at least this many bars of A after it
 MIN_EXIT_BAR = 8
+MIN_BARS = 8  # fewer bars than this cannot host a transition
 DROP_WINDOW = 4  # local-maximum neighbourhood, in bars
 DROP_MIN = 0.1  # raw drop score below this is noise, not a section start
 MERGE_BONUS = 0.25
@@ -32,7 +34,7 @@ class Cue:
     time: float  # seconds, on a downbeat
     bar: int  # index into downbeats
     score: float
-    source: str  # "vocal" | "drop" | "vocal+drop" | "fallback"
+    source: str  # entries: "vocal" | "drop" | "vocal+drop" | "fallback"; exits: "phrase" | "fallback"
 
 
 @dataclass(eq=False)
@@ -54,6 +56,7 @@ class TrackAnalysis:
     entries: list[Cue] = field(default_factory=list)
     exits: list[Cue] = field(default_factory=list)
     main_highlight_bar: int = 0
+    grid_backend: str = "unknown"
 
     _ARRAYS = ("beats", "downbeats", "bar_loudness_db", "bar_vocal", "bar_bass", "bar_drums")
 
@@ -75,6 +78,7 @@ class TrackAnalysis:
             "entries": [asdict(c) for c in self.entries],
             "exits": [asdict(c) for c in self.exits],
             "main_highlight_bar": int(self.main_highlight_bar),
+            "grid_backend": self.grid_backend,
         }
         for name in self._ARRAYS:
             d[name] = np.asarray(getattr(self, name), dtype=float).tolist()
@@ -94,6 +98,7 @@ class TrackAnalysis:
             entries=[Cue(**c) for c in d["entries"]],
             exits=[Cue(**c) for c in d["exits"]],
             main_highlight_bar=int(d["main_highlight_bar"]),
+            grid_backend=str(d["grid_backend"]),
             **{name: np.asarray(d[name], dtype=float) for name in cls._ARRAYS},
         )
 
@@ -174,15 +179,15 @@ def _vocal_candidates(vocals, downbeats: np.ndarray) -> dict[int, float]:
 
 
 def _merge(vocal: dict[int, float], drop: dict[int, float]) -> dict[int, tuple[float, str]]:
-    """Each drop absorbs the nearest unused vocal cue within 1 bar; the cue sits on the drop bar."""
+    """Each drop absorbs every unused vocal cue within 1 bar; the cue sits on the drop bar."""
     out: dict[int, tuple[float, str]] = {}
     used = set()
     for b, s in sorted(drop.items(), key=lambda kv: -kv[1]):
         near = [v for v in (b, b - 1, b + 1) if v in vocal and v not in used]
         if near:
-            v = near[0]
-            used.add(v)
-            out[b] = (min(MERGE_CAP, max(s, vocal[v]) + MERGE_BONUS), "vocal+drop")
+            used.update(near)
+            best = max(vocal[v] for v in near)
+            out[b] = (min(MERGE_CAP, max(s, best) + MERGE_BONUS), "vocal+drop")
         else:
             out[b] = (s, "drop")
     for b, s in vocal.items():
@@ -219,6 +224,9 @@ def _exits(phrase_bars, downbeats, duration, bar_vocal, main_bar) -> list[Cue]:
             + 0.3 * (1.0 - min(bar_vocal[b - 1], bar_vocal[b]))
         )
         cues.append(Cue(t, b, float(prescore), "phrase"))
+    if not cues:  # short track: no phrase bar fits, keep one exit anyway
+        b = max(LEAD_IN_BARS, n - PHRASE_BARS)
+        return [Cue(float(downbeats[b]), b, 0.0, "fallback")]
     cues = sorted(cues, key=lambda c: (-c.score, c.time))[:MAX_EXITS]
     return sorted(cues, key=lambda c: c.time)
 
@@ -263,10 +271,15 @@ def _read_cache(file: Path):
 
 def _write_cache(file: Path, analysis: TrackAnalysis) -> None:
     file.parent.mkdir(parents=True, exist_ok=True)
-    tmp = file.with_suffix(".tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(analysis.to_json(), fh)
-    os.replace(tmp, file)
+    fd, tmp = tempfile.mkstemp(prefix=file.stem + ".", suffix=".tmp", dir=file.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(analysis.to_json(), fh)
+        os.replace(tmp, file)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
 
 
 def analyze_track(
@@ -304,6 +317,8 @@ def analyze_track(
     downbeats = np.asarray(grid.downbeats, dtype=float)
     if len(downbeats) < 2:
         downbeats = beats[::4].copy()
+    if len(downbeats) < MIN_BARS:
+        raise ValueError("track too short for a transition")
     bpm = float(grid.bpm)
 
     tonic, mode = detect_key(_sum(stems["bass"], stems["other"]), sr)
@@ -339,6 +354,7 @@ def analyze_track(
         entries=entries,
         exits=exits,
         main_highlight_bar=int(main_bar),
+        grid_backend=str(getattr(grid, "backend", "unknown")),
     )
     if cache_file is not None:
         _write_cache(cache_file, analysis)
@@ -353,56 +369,79 @@ def _sum(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 # --------------------------------------------------------------------------- span loading
 
 
-def _span_frames(start_s: float, end_s, native_sr: int, total: int) -> tuple[int, int]:
-    start = min(total, max(0, int(round(start_s * native_sr))))
-    stop = total if end_s is None else min(total, max(start, int(round(end_s * native_sr))))
-    return start, stop
+def _span(analysis: TrackAnalysis, start_s: float, end_s) -> tuple[float, float]:
+    """Clamp [start_s, end_s) to [0, duration]; end_s=None means the end of the track."""
+    dur = float(analysis.duration)
+    start = min(max(0.0, float(start_s)), dur)
+    end = dur if end_s is None else min(max(0.0, float(end_s)), dur)
+    return start, end
 
 
-def _shape(y: np.ndarray, native_sr: int, sr: int, mono: bool, n_native: int) -> np.ndarray:
-    """y is (n, ch). Return (n,) when mono else (n, 2), resampled to sr with exact length."""
+def _span_len(start: float, end: float, sr: int) -> int:
+    """The one length rule shared by load_lanes and load_mix."""
+    return max(0, int(round(end * sr)) - int(round(start * sr)))
+
+
+def _empty(mono: bool) -> np.ndarray:
+    return np.zeros((0,) if mono else (0, 2), dtype=np.float32)
+
+
+def _channels(y: np.ndarray, mono: bool) -> np.ndarray:
+    """y is (n, ch) -> (n,) when mono else (n, 2)."""
+    if mono:
+        return y.mean(axis=1)
+    if y.shape[1] == 1:
+        y = np.repeat(y, 2, axis=1)
+    return y[:, :2]
+
+
+def _finish(y: np.ndarray, n: int) -> np.ndarray:
     import librosa
 
-    if mono:
-        y = y.mean(axis=1)
-    else:
-        if y.shape[1] == 1:
-            y = np.repeat(y, 2, axis=1)
-        y = y[:, :2]
-    if native_sr != sr:
-        target = int(round(n_native * sr / native_sr))
-        y = librosa.resample(y, orig_sr=native_sr, target_sr=sr, axis=0)
-        y = librosa.util.fix_length(y, size=target, axis=0)
+    y = librosa.util.fix_length(y, size=n, axis=0)
     return np.ascontiguousarray(y, dtype=np.float32)
 
 
 def load_lanes(analysis: TrackAnalysis, sr: int, mono: bool, start_s: float = 0.0,
                end_s: float | None = None) -> dict[str, np.ndarray]:
-    """Read only [start_s, end_s) of each stem, resampled to sr; stereo is (n, 2)."""
+    """Read only [start_s, end_s) of each stem, resampled to sr; stereo is (n, 2).
+
+    Length is ``round(end_s*sr) - round(start_s*sr)``, identical to ``load_mix``.
+    """
+    import librosa
     import soundfile as sf
 
+    start_s, end_s = _span(analysis, start_s, end_s)
+    n = _span_len(start_s, end_s, sr)
+    if n == 0:
+        return {lane: _empty(mono) for lane in LANES}
     out = {}
     for lane in LANES:
-        file = Path(analysis.stem_dir) / f"{lane}.wav"
-        info = sf.info(str(file))
-        start, stop = _span_frames(start_s, end_s, info.samplerate, info.frames)
-        y, native_sr = sf.read(str(file), start=start, stop=stop, dtype="float32", always_2d=True)
-        out[lane] = _shape(y, native_sr, sr, mono, stop - start)
+        file = str(Path(analysis.stem_dir) / f"{lane}.wav")
+        info = sf.info(file)
+        native = info.samplerate
+        start = min(info.frames, int(round(start_s * native)))
+        stop = min(info.frames, max(start, int(round(end_s * native))))
+        y, _ = sf.read(file, start=start, stop=stop, dtype="float32", always_2d=True)
+        y = _channels(y, mono)
+        if native != sr and len(y):
+            y = librosa.resample(y, orig_sr=native, target_sr=sr, axis=0)
+        out[lane] = _finish(y, n)
     return out
 
 
 def load_mix(analysis: TrackAnalysis, sr: int, mono: bool, start_s: float = 0.0,
              end_s: float | None = None) -> np.ndarray:
-    """Read only [start_s, end_s) of the original file, resampled to sr; stereo is (n, 2)."""
+    """Read only [start_s, end_s) of the original file, resampled to sr; stereo is (n, 2).
+
+    Length is ``round(end_s*sr) - round(start_s*sr)``, identical to ``load_lanes``.
+    """
     import librosa
 
-    start_s = min(max(0.0, float(start_s)), analysis.duration)
-    duration = None if end_s is None else max(0.0, min(float(end_s), analysis.duration) - start_s)
-    y, _ = librosa.load(analysis.path, sr=sr, mono=mono, offset=start_s, duration=duration)
-    if y.ndim == 1:
-        y = y if mono else np.stack([y, y], axis=1)
-    else:
-        y = y.T[:, :2]
-    if duration is not None:
-        y = librosa.util.fix_length(y, size=int(round(duration * sr)), axis=0)
-    return np.ascontiguousarray(y, dtype=np.float32)
+    start_s, end_s = _span(analysis, start_s, end_s)
+    n = _span_len(start_s, end_s, sr)
+    if n == 0:
+        return _empty(mono)
+    y, _ = librosa.load(analysis.path, sr=sr, mono=mono, offset=start_s, duration=end_s - start_s)
+    y = y[:, None] if y.ndim == 1 else y.T
+    return _finish(_channels(y, mono), n)

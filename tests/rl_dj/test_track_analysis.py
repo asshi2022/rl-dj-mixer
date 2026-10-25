@@ -41,17 +41,18 @@ class FakeSeparator:
 
 
 def _grid_fn(path, **kwargs):
-    beats = np.arange(0.0, DUR, BAR_S / 4)
-    return BeatGrid(beats, np.arange(0.0, DUR, BAR_S), 120.0, "fake")
+    dur = sf.info(path).duration
+    beats = np.arange(0.0, dur - 1e-6, BAR_S / 4)
+    return BeatGrid(beats, np.arange(0.0, dur - 1e-6, BAR_S), 120.0, "fake")
 
 
 def _raising_grid_fn(path, **kwargs):
     raise AssertionError("grid_fn must not be called on a cache hit")
 
 
-def _make_track(tmp_path, jump_bar=None, name="song"):
+def _make_track(tmp_path, jump_bar=None, name="song", n_bars=N_BARS):
     """Write a mix + 4 stereo stems. Drums/bass enter at ``jump_bar``."""
-    n = int(DUR * SR)
+    n = int(n_bars * BAR_S * SR)
     gate = _gate(n, jump_bar) if jump_bar is not None else np.ones(n, np.float32)
     rng = np.random.default_rng(0)
     lanes = {
@@ -104,7 +105,7 @@ def test_instrumental_track_has_entries(tmp_path):
 
 def test_vocal_and_drop_merge(tmp_path):
     path, sep = _make_track(tmp_path, jump_bar=16)
-    vocals = [(32.3, 3.0), (48.1, 6.0), (12.0, 1.0)]  # bars 16, 24, 6
+    vocals = [(32.3, 3.0), (34.1, 2.0), (48.1, 6.0), (12.0, 1.0)]  # bars 16, 17, 24, 6
     t = _analyze(tmp_path, path, sep, vocals=vocals)
     top = t.entries[0]
     assert top.bar == 16
@@ -113,6 +114,7 @@ def test_vocal_and_drop_merge(tmp_path):
     assert all(top.score > e.score for e in t.entries[1:])
     assert {e.bar for e in t.entries} == {16, 24, 6}
     assert all(e.source == "vocal" for e in t.entries[1:])
+    assert not any(e.bar == 17 for e in t.entries)  # absorbed by the drop at 16
 
 
 def test_entries_need_lead_in(tmp_path):
@@ -149,6 +151,38 @@ def test_cache_roundtrip(tmp_path):
     assert isinstance(second.downbeats, np.ndarray)
     assert second.phrase_bars.dtype.kind == "i"
     assert second.bar_vocal.dtype.kind == "f"
+    assert second.grid_backend == "fake"
+
+
+def test_grid_backend_unknown_when_missing(tmp_path):
+    path, sep = _make_track(tmp_path, jump_bar=16)
+
+    class NoBackend:
+        def __init__(self, g):
+            self.beats, self.downbeats, self.bpm = g.beats, g.downbeats, g.bpm
+
+    t = _analyze(tmp_path, path, sep, grid_fn=lambda p, **kw: NoBackend(_grid_fn(p)))
+    assert t.grid_backend == "unknown"
+    assert TrackAnalysis.from_json(t.to_json()).grid_backend == "unknown"
+
+
+def test_short_track_gets_fallback_exit(tmp_path):
+    # 14 bars, drop at bar 5 -> phrases 5, 13; none in [8, 10] -> fallback exit
+    path, sep = _make_track(tmp_path, jump_bar=5, n_bars=14)
+    t = _analyze(tmp_path, path, sep)
+    assert t.main_highlight_bar == 5
+    assert len(t.exits) == 1
+    ex = t.exits[0]
+    assert ex.source == "fallback"
+    assert ex.score == 0.0
+    assert ex.bar == max(4, 14 - 8)
+    assert ex.time == pytest.approx(t.downbeats[ex.bar])
+
+
+def test_too_short_track_raises(tmp_path):
+    path, sep = _make_track(tmp_path, jump_bar=None, n_bars=7)
+    with pytest.raises(ValueError, match="too short"):
+        _analyze(tmp_path, path, sep)
 
 
 def test_json_roundtrip_without_cache(tmp_path):
@@ -187,3 +221,28 @@ def test_load_lanes_and_mix_read_span(tmp_path):
     assert mix.shape == (2 * SR, 2)
     mix_mono = load_mix(t, sr=SR, mono=True, start_s=10.0, end_s=12.0)
     assert mix_mono.shape == (2 * SR,)
+
+
+@pytest.mark.parametrize("sr,mono", [(44100, False), (SR, True)])
+def test_lanes_and_mix_same_length_on_fractional_span(tmp_path, sr, mono):
+    path, sep = _make_track(tmp_path, jump_bar=16)
+    t = _analyze(tmp_path, path, sep)
+    start, end = 1.00001, 2.00002
+    n = round(end * sr) - round(start * sr)
+    lanes = load_lanes(t, sr=sr, mono=mono, start_s=start, end_s=end)
+    mix = load_mix(t, sr=sr, mono=mono, start_s=start, end_s=end)
+    shape = (n,) if mono else (n, 2)
+    assert mix.shape == shape
+    for y in lanes.values():
+        assert y.shape == shape
+
+
+@pytest.mark.parametrize("mono", [False, True])
+def test_empty_span_returns_empty_arrays(tmp_path, mono):
+    path, sep = _make_track(tmp_path, jump_bar=16)
+    t = _analyze(tmp_path, path, sep)
+    shape = (0,) if mono else (0, 2)
+    for start, end in ((5.0, 5.0), (6.0, 5.0)):
+        assert load_mix(t, sr=44100, mono=mono, start_s=start, end_s=end).shape == shape
+        for y in load_lanes(t, sr=44100, mono=mono, start_s=start, end_s=end).values():
+            assert y.shape == shape
