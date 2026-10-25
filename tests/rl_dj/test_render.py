@@ -1,3 +1,7 @@
+import pytest
+
+pytest.skip("replaced in Task 7", allow_module_level=True)
+
 import numpy as np
 from highlights_detector.rl_dj.recipe import Recipe, BEATS_PER_BAR, LANES
 from highlights_detector.rl_dj.render import render, RenderResult

@@ -6,7 +6,9 @@ import numpy as np
 
 LANES = ("vocals", "drums", "bass", "other")
 LENGTH_CHOICES = (4, 8, 16)
-TEMPO_PLANS = ("A", "B", "mid")
+KEY_SHIFTS = (-1, 0, 1)
+EQ_LEVELS_DB = (-12.0, -6.0, -3.0, 0.0, 3.0)
+FADE_STEPS = 8
 BEATS_PER_BAR = 4
 MAX_EXITS = 8
 MAX_ENTRIES = 3
@@ -26,30 +28,24 @@ class Recipe:
     exit_choice: int
     entry_choice: int
     length_bars: int
-    tempo_plan: str
-    phase_offset: float
+    key_shift: int
     a_lanes: dict
     b_lanes: dict
 
     @classmethod
-    def random(cls, rng: np.random.Generator, n_exit: int, n_entry: int) -> "Recipe":
+    def random(cls, rng: np.random.Generator, n_exit: int, n_entry: int,
+               allow_shift: bool = True) -> "Recipe":
         def lane() -> LaneSetting:
-            fs = float(rng.uniform(0.0, 0.6))
-            fe = float(rng.uniform(max(fs, 0.4), 1.0))
-            return LaneSetting(
-                eq_low=float(rng.uniform(-12.0, 6.0)),
-                eq_mid=float(rng.uniform(-12.0, 6.0)),
-                eq_high=float(rng.uniform(-12.0, 6.0)),
-                fade_start=fs,
-                fade_end=fe,
-            )
+            k = int(rng.integers(0, FADE_STEPS))          # 0..7
+            j = int(rng.integers(k + 1, FADE_STEPS + 1))  # k+1..8
+            eq = [float(EQ_LEVELS_DB[int(rng.integers(len(EQ_LEVELS_DB)))]) for _ in range(3)]
+            return LaneSetting(eq[0], eq[1], eq[2], k / FADE_STEPS, j / FADE_STEPS)
 
         return cls(
             exit_choice=int(rng.integers(n_exit)),
             entry_choice=int(rng.integers(n_entry)),
-            length_bars=int(rng.choice(LENGTH_CHOICES)),
-            tempo_plan=str(rng.choice(TEMPO_PLANS)),
-            phase_offset=float(rng.uniform(0.0, 1.0)),
+            length_bars=int(LENGTH_CHOICES[int(rng.integers(len(LENGTH_CHOICES)))]),
+            key_shift=int(KEY_SHIFTS[int(rng.integers(len(KEY_SHIFTS)))]) if allow_shift else 0,
             a_lanes={l: lane() for l in LANES},
             b_lanes={l: lane() for l in LANES},
         )
@@ -59,8 +55,7 @@ class Recipe:
             "exit_choice": self.exit_choice,
             "entry_choice": self.entry_choice,
             "length_bars": self.length_bars,
-            "tempo_plan": self.tempo_plan,
-            "phase_offset": self.phase_offset,
+            "key_shift": self.key_shift,
             "a_lanes": {l: asdict(s) for l, s in self.a_lanes.items()},
             "b_lanes": {l: asdict(s) for l, s in self.b_lanes.items()},
         }
@@ -71,8 +66,7 @@ class Recipe:
             exit_choice=d["exit_choice"],
             entry_choice=d["entry_choice"],
             length_bars=d["length_bars"],
-            tempo_plan=d["tempo_plan"],
-            phase_offset=d["phase_offset"],
+            key_shift=d["key_shift"],
             a_lanes={l: LaneSetting(**s) for l, s in d["a_lanes"].items()},
             b_lanes={l: LaneSetting(**s) for l, s in d["b_lanes"].items()},
         )
