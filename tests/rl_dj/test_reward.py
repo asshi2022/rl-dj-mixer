@@ -14,7 +14,8 @@ from tests.rl_dj.conftest import SR, make_recipe
 
 KEYS = {
     "beat_alignment", "harmonic_clash_penalty", "camelot_score", "energy_score",
-    "spectral_score", "loudness_score", "vocal_overlap_penalty", "bass_overlap_penalty",
+    "spectral_score", "loudness_score", "dip_penalty", "vocal_overlap_penalty",
+    "bass_overlap_penalty",
     "highlight_bonus", "intent_bonus", "exit_score", "key_shift_cost", "final_reward",
 }
 BAR_N = 2.0 * SR  # 120 BPM
@@ -87,16 +88,27 @@ def test_final_reward_is_weighted_sum():
     assert m["final_reward"] == pytest.approx(total)
 
 
-def test_intent_bonus_rewards_drop():
+def _drop_result(rise_db):
     w, p = int(4 * BAR_N), int(2 * BAR_N)
     a, b = _silent_lanes(w + p), _silent_lanes(w + p)
-    quiet, loud = _tone(523, w + p, 0.05), _tone(523, w + p, 0.05 * 10 ** (12 / 20))
+    quiet, loud = _tone(523, w + p, 0.02), _tone(523, w + p, 0.02 * 10 ** (rise_db / 20))
     b["other"] = np.concatenate([quiet[:w], loud[w:]])
-    drop = evaluate(_result(a, b, w, p), make_recipe(), _ctx())["intent_bonus"]
-    b["other"] = quiet
-    flat = evaluate(_result(a, b, w, p), make_recipe(), _ctx())["intent_bonus"]
-    assert drop > 0.9
-    assert flat < 0.1
+    return _result(a, b, w, p)
+
+
+def test_intent_bonus_rewards_drop():
+    assert evaluate(_drop_result(12.0), make_recipe(), _ctx())["intent_bonus"] > 0.9
+    assert evaluate(_drop_result(6.0), make_recipe(), _ctx())["intent_bonus"] > 0.9
+    assert evaluate(_drop_result(0.0), make_recipe(), _ctx())["intent_bonus"] < 0.1
+
+
+def test_intent_bonus_tapers_for_slams():
+    # a moderate rise into the drop is natural; a +20 dB slam is not
+    slam = evaluate(_drop_result(20.0), make_recipe(), _ctx())["intent_bonus"]
+    moderate = evaluate(_drop_result(6.0), make_recipe(), _ctx())["intent_bonus"]
+    assert slam < moderate
+    assert reward_mod.intent_curve(24.0) == 0.0
+    assert reward_mod.intent_curve(3.0) == reward_mod.intent_curve(12.0) == 1.0
 
 
 def test_harmonic_clash_higher_for_tritone():
@@ -112,6 +124,19 @@ def test_harmonic_clash_higher_for_tritone():
     tritone, fifth = clash("F#"), clash("G")
     assert tritone > fifth
     assert 0.0 <= fifth <= tritone <= 1.0
+
+
+def test_harmonic_clash_measures_consonance_of_single_tones():
+    n = int(4 * BAR_N)
+
+    def clash(b_name):
+        a, b = _silent_lanes(n), _silent_lanes(n)
+        a["other"], b["other"] = _rich(PITCH["C"], n), _rich(PITCH[b_name], n)
+        return evaluate(_result(a, b, n), make_recipe(), _ctx())["harmonic_clash_penalty"]
+
+    unison, fifth, tritone = clash("C"), clash("G"), clash("F#")
+    assert unison < fifth
+    assert tritone - fifth >= 0.3
 
 
 def test_harmonic_clash_zero_when_one_side_silent():
@@ -141,6 +166,60 @@ def test_overlaps_ignore_post_roll():
     b["vocals"] = np.concatenate([_quiet(w), _tone(392, p)])
     m = evaluate(_result(a, b, w, p), make_recipe(), _ctx())
     assert m["vocal_overlap_penalty"] == pytest.approx(0.0, abs=1e-6)
+
+
+def _band(n, vocals_a=None, vocals_b=None, voc_db=-10.0, rng_seed=0):
+    """A realistic-ish overlap: drums + chords on both sides, vocals voc_db under the mix.
+
+    ``vocals_a`` / ``vocals_b`` are boolean masks (or None) of where each side sings.
+    """
+    rng = np.random.default_rng(rng_seed)
+    a, b = _silent_lanes(n), _silent_lanes(n)
+    a["drums"] = (0.05 * rng.standard_normal(n)).astype(np.float32)
+    b["drums"] = (0.05 * rng.standard_normal(n)).astype(np.float32)
+    a["other"], b["other"] = _chord(["C", "E", "G"], n), _chord(["C", "E", "G"], n)
+    bed = sum(a.values()) + sum(b.values())
+    voc_amp = np.sqrt(2) * np.sqrt(np.mean(bed ** 2)) * 10 ** (voc_db / 20)
+    if vocals_a is not None:
+        a["vocals"] = (_tone(PITCH["E"], n, voc_amp) * vocals_a).astype(np.float32)
+    if vocals_b is not None:
+        b["vocals"] = (_tone(PITCH["G"], n, voc_amp) * vocals_b).astype(np.float32)
+    return a, b
+
+
+def _bars_mask(n, start_bar, n_bars):
+    m = np.zeros(n, dtype=np.float32)
+    m[int(start_bar * BAR_N):int((start_bar + n_bars) * BAR_N)] = 1.0
+    return m
+
+
+def test_full_window_vocal_clash_outweighs_intent():
+    n = int(8 * BAR_N)
+    on = np.ones(n, dtype=np.float32)
+    clash = evaluate(_result(*_band(n, on, on), n), make_recipe(), _ctx())
+    clean = evaluate(_result(*_band(n, on, None), n), make_recipe(), _ctx())
+    assert clean["final_reward"] - clash["final_reward"] > WEIGHTS["intent_bonus"]
+
+
+def test_one_bar_vocal_clash_costs_points():
+    # a one-bar clash of vocals sung at the level of the bed
+    n = int(8 * BAR_N)
+    on = np.ones(n, dtype=np.float32)
+    one_bar = _bars_mask(n, 3, 1)
+    clash = evaluate(_result(*_band(n, on, one_bar, voc_db=0.0), n), make_recipe(), _ctx())
+    clean = evaluate(_result(*_band(n, on, None, voc_db=0.0), n), make_recipe(), _ctx())
+    assert clean["final_reward"] - clash["final_reward"] >= 1.5
+
+
+def test_clash_penalty_not_diluted_by_window_length():
+    def pen(n_bars):
+        n = int(n_bars * BAR_N)
+        a, b = _band(n, _bars_mask(n, 2, 2), _bars_mask(n, 2, 2))
+        return evaluate(_result(a, b, n), make_recipe(), _ctx())["vocal_overlap_penalty"]
+
+    short, long_ = pen(8), pen(16)
+    assert short > 0.3
+    assert long_ == pytest.approx(short, rel=0.05)
 
 
 def _ramp_signal(rise_at, n=SR * 4):
@@ -302,3 +381,45 @@ def test_overlap_penalty_independent_of_level():
     for k in ("vocal_overlap_penalty", "bass_overlap_penalty"):
         assert loud[k] == pytest.approx(quiet[k], rel=1e-3)
         assert 0.1 < loud[k] <= 1.0
+
+
+def test_silent_render_scores_below_clean_render(track_factory):
+    a = track_factory(name="a")
+    b = track_factory(name="b", freqs={"vocals": None, "bass": None, "other": 392.0})
+    ctx = PairContext.build(a, b)
+    recipe = make_recipe(length_bars=4)
+    res = render_window(recipe, ctx)
+    clean = evaluate(res, recipe, ctx)
+    n = len(res.mix)
+    silent = RenderResult(mix=_quiet(n), a_lanes=_silent_lanes(n), b_lanes=_silent_lanes(n),
+                          sr=SR, window_n=res.window_n, post_n=res.post_n, bar_n=res.bar_n,
+                          length_bars=res.length_bars, b_start_s=res.b_start_s)
+    dead = evaluate(silent, recipe, ctx)
+    assert dead["dip_penalty"] == 1.0
+    assert dead["final_reward"] < clean["final_reward"]
+
+
+def test_mostly_silent_window_is_dead_air():
+    # 5 of 8 bars silent: the median beat is silent, so median - min alone would read 0
+    n = int(8 * BAR_N)
+    a, b = _silent_lanes(n), _silent_lanes(n)
+    b["other"] = _chord(["C", "E", "G"], n) * _bars_mask(n, 5, 3)
+    assert evaluate(_result(a, b, n), make_recipe(), _ctx())["dip_penalty"] == 1.0
+
+
+def test_mid_window_dip_lowers_reward():
+    n = int(8 * BAR_N)
+    a, b = _silent_lanes(n), _silent_lanes(n)
+    a["other"], b["other"] = _chord(["C", "E", "G"], n), _chord(["C", "E", "G"], n)
+    steady = evaluate(_result(a, b, n), make_recipe(), _ctx())
+    gain = np.ones(n, dtype=np.float32) - _bars_mask(n, 4, 1) * (1 - 10 ** (-20 / 20))
+    dipped = evaluate(_result({k: v * gain for k, v in a.items()},
+                              {k: v * gain for k, v in b.items()}, n), make_recipe(), _ctx())
+    assert steady["dip_penalty"] == pytest.approx(0.0, abs=1e-6)
+    assert dipped["dip_penalty"] > 0.9
+    assert steady["final_reward"] - dipped["final_reward"] >= 1.0
+
+
+def test_energy_score_independent_of_level():
+    sig = _ramp_signal(0.4)
+    assert _energy_score(sig, SR) == pytest.approx(_energy_score(0.05 * sig, SR), rel=1e-3)
