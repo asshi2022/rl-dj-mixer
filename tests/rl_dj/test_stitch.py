@@ -126,13 +126,65 @@ def test_preview_clamped_near_track_start(track_factory):
     assert np.all(np.isfinite(prev))
 
 
-def test_global_peak(track_factory):
+@pytest.mark.parametrize("span", ["full", "preview"])
+def test_output_peak_limited(track_factory, span):
     a = track_factory(name="a", amp=0.6)  # 4 lanes x 0.6 -> raw peak ~2.4
     b = track_factory(name="b", freqs=B_FREQS, amp=0.6)
-    audio, _ = render_stitch(make_recipe(length_bars=4), a, b)
+    audio, m = render_stitch(make_recipe(length_bars=4), a, b, span=span, context_bars=4)
     peak = float(np.max(np.abs(audio)))
-    assert peak <= 0.98
-    assert peak == pytest.approx(0.98, abs=1e-3)  # one scale over the whole output
+    assert peak <= stitch_mod.LIMIT_CEILING
+    assert peak > 0.9  # limited to the ceiling, not scaled far below it
+    assert m["raw_peak"] > 2.0 and m["limit_max_db"] < -6.0 and m["limit_active_ms"] > 0
+
+
+# --------------------------------------------------------------------------- limiter
+
+
+def _stereo_tone(n_s=10.0, amp=0.5, f=440.0, sr=FINAL_SR):
+    t = np.arange(int(n_s * sr)) / sr
+    y = (amp * np.sin(2 * np.pi * f * t)).astype(np.float32)
+    return np.stack([y, 0.8 * y], axis=1)
+
+
+def test_limiter_passes_quiet_material_through():
+    y = _stereo_tone(amp=0.97)
+    out, stats = stitch_mod.limit_peaks(y, FINAL_SR)
+    np.testing.assert_allclose(out, y, atol=1e-6)
+    assert stats["limit_active_ms"] == 0.0 and stats["limit_max_db"] == 0.0
+
+
+def test_limiter_catches_a_single_spike_transparently():
+    y = _stereo_tone(amp=0.5)
+    i = len(y) // 2
+    y[i, 1] = 1.67  # one pitch-shift-like over, on one channel only
+    out, stats = stitch_mod.limit_peaks(y, FINAL_SR)
+    assert out.shape == y.shape and out.dtype == np.float32
+    assert float(np.max(np.abs(out))) <= stitch_mod.LIMIT_CEILING
+    rms = lambda z: np.sqrt(np.mean(np.square(z, dtype=np.float64)))
+    assert abs(20 * np.log10(rms(out) / rms(y))) < 0.1
+    # linked: the other channel dips with it; the gain ramps down ahead of the spike
+    look = int(round(stitch_mod.LIMIT_LOOKAHEAD_S * FINAL_SR))
+    assert abs(out[i, 0]) < abs(y[i, 0]) or y[i, 0] == 0.0
+    np.testing.assert_allclose(out[: i - 2 * look - 50], y[: i - 2 * look - 50], atol=1e-6)
+    # released after ~release time: far after the spike the tone is untouched again
+    rel = int(round(10 * stitch_mod.LIMIT_RELEASE_S * FINAL_SR))
+    np.testing.assert_allclose(out[i + rel:], y[i + rel:], atol=1e-3)
+    assert stats["limit_max_db"] == pytest.approx(20 * np.log10(0.98 / 1.67), abs=0.05)
+    assert 0 < stats["limit_active_ms"] < 1000
+
+
+def test_limiter_gain_is_smooth():
+    """No gain steps: the gain change per sample stays small (no clicks from the limiter)."""
+    y = _stereo_tone(amp=0.5)
+    y[len(y) // 2] = 1.67
+    out, _ = stitch_mod.limit_peaks(y, FINAL_SR)
+    g = out[:, 0].astype(np.float64)
+    ref = y[:, 0].astype(np.float64)
+    mask = np.abs(ref) > 0.1
+    gain = np.where(mask, g / np.where(mask, ref, 1.0), np.nan)
+    steps = np.abs(np.diff(gain))
+    look = int(round(stitch_mod.LIMIT_LOOKAHEAD_S * FINAL_SR))
+    assert np.nanmax(steps) < 2.0 * (1 - 0.98 / 1.67) / look
 
 
 def test_quiet_output_not_boosted(track_factory):
@@ -233,7 +285,7 @@ def test_cli_writes_file(track_factory, monkeypatch, tmp_path, capsys):
     assert sr == FINAL_SR and data.shape[1] == 2
     text = capsys.readouterr().out
     assert "final_reward" in text and "elapsed" in text and "beatmatched" in text
-    assert "level match" in text and "peak scale" in text
+    assert "level match" in text and "limiter" in text
 
 
 def _detune_mix(track, offset=0.2):

@@ -10,7 +10,9 @@ while the window fades in; at the landing the window's post-roll (plain B stems)
 B's original file. The two sides of each join are the same music (stems vs the file they
 were separated from), so the gains sum to 1 rather than their powers: an equal-power fade
 would bump correlated material by up to +3 dB. Each side's stems are first level-matched
-to its original file. One peak scale (attenuation only) is applied to the whole output.
+to its original file. A master lookahead peak limiter (ceiling 0.98, linked channels) is
+applied to the whole output: it only touches the few overs (decoded-mp3 inter-sample
+peaks, pitch-shift transients) instead of turning the whole track down for them.
 """
 from __future__ import annotations
 
@@ -29,11 +31,15 @@ from .track_analysis import SEARCH_SR, TrackAnalysis, analyze_track, load_lanes,
 
 FINAL_SR = 44100
 SEAM_S = 0.020  # crossfade length at both joins
-PEAK = 0.98
+LIMIT_CEILING = 0.98  # master limiter: no output sample exceeds this
+LIMIT_LOOKAHEAD_S = 0.005  # gain reduction ramps down over this before a peak (attack)
+LIMIT_RELEASE_S = 0.080  # one-pole release time constant
+LIMIT_BLOCK_S = 0.001  # release envelope is computed on ~1 ms blocks
+LIMIT_ACTIVE_DB = 0.01  # "active" in the stats = more than this much gain reduction
 SHIFT_PAD_BARS = 1  # B's tail is pitch-shifted from 1 bar before the drop (rubberband onset)
 SPANS = ("full", "preview")
 LEVEL_MATCH_RANGE = (0.7, 1.4)  # stems -> original gain per side, clipped
-_PEAK_F32 = np.nextafter(np.float32(PEAK), np.float32(0.0))  # largest float32 <= PEAK
+_CEIL_F32 = np.nextafter(np.float32(LIMIT_CEILING), np.float32(0.0))  # largest f32 <= ceiling
 
 
 @dataclass
@@ -83,6 +89,68 @@ def _match_gain(original: np.ndarray, stems: np.ndarray) -> float:
     return float(np.clip(num / den, *LEVEL_MATCH_RANGE))
 
 
+def _release(r: np.ndarray, coef: float) -> np.ndarray:
+    """One-pole peak-hold release of a reduction envelope r >= 0, vectorised:
+    y[k] = max(r[k], coef * y[k-1]) = max_j r[j] * coef**(k-j), via a running max in logs."""
+    k = np.arange(len(r), dtype=np.float64)
+    with np.errstate(divide="ignore"):
+        lr = np.log(r)  # 0 -> -inf: no reduction there
+    lc = np.log(coef)
+    return np.exp(k * lc + np.maximum.accumulate(lr - k * lc))
+
+
+def limit_peaks(audio: np.ndarray, sr: int) -> tuple[np.ndarray, dict]:
+    """Master lookahead peak limiter, linked across channels; returns (audio, stats).
+
+    Material at or below LIMIT_CEILING is returned unchanged. Otherwise the per-sample
+    required gain ``min(1, ceiling / max|ch|)`` is turned into a sliding minimum over the
+    next LIMIT_LOOKAHEAD_S, averaged over the previous LIMIT_LOOKAHEAD_S (a linear attack
+    ramp that reaches the needed gain exactly by the peak), and released with a one-pole
+    LIMIT_RELEASE_S envelope on ~1 ms blocks. The final gain is the minimum of the attack
+    and release curves, so no sample exceeds the ceiling.
+    """
+    from scipy.ndimage import minimum_filter1d
+
+    audio = np.asarray(audio, dtype=np.float32)
+    level = np.max(np.abs(audio), axis=1) if audio.ndim == 2 else np.abs(audio)
+    n = len(level)
+    raw_i = int(np.argmax(level)) if n else 0
+    stats = {"raw_peak": float(level[raw_i]) if n else 0.0, "raw_peak_s": raw_i / sr,
+             "limit_max_db": 0.0, "limit_active_ms": 0.0}
+    if n == 0 or stats["raw_peak"] <= LIMIT_CEILING:
+        return audio, stats
+
+    g_req = np.minimum(1.0, LIMIT_CEILING / np.maximum(level.astype(np.float64), 1e-12))
+    look = max(2, 2 * (int(round(LIMIT_LOOKAHEAD_S * sr)) // 2))  # even
+    h = look // 2
+    # g_min[i] = min(g_req[i : i + look + 1]): a centred filter of the array padded with
+    # (h) ones at the end, read h samples later
+    g_min = minimum_filter1d(np.concatenate([g_req, np.ones(h)]), size=look + 1,
+                             mode="constant", cval=1.0)[h:h + n]
+    # attack: trailing mean over [i - look, i] -- every term is <= g_req[i], so is the mean
+    cs = np.concatenate([[0.0], np.cumsum(np.concatenate([np.ones(look), g_min]))])
+    g_att = (cs[look + 1:] - cs[:-look - 1]) / (look + 1)
+    g_att[g_att > 1.0 - 1e-9] = 1.0  # cumsum round-off where nothing is reduced
+
+    # release on ~1 ms blocks: reduction r = 1 - g, held and decayed with a one-pole
+    blk = max(1, int(round(LIMIT_BLOCK_S * sr)))
+    n_blk = -(-n // blk)
+    padded = np.concatenate([g_att, np.ones(n_blk * blk - n)])
+    r_blk = 1.0 - padded.reshape(n_blk, blk).min(axis=1)
+    r_rel = _release(r_blk, float(np.exp(-blk / (LIMIT_RELEASE_S * sr))))
+    centres = (np.arange(n_blk) + 0.5) * blk
+    g_rel = 1.0 - np.interp(np.arange(n), centres, r_rel)
+    g = np.minimum(g_att, g_rel)
+    g[g > 1.0 - 1e-9] = 1.0
+
+    out = (audio * (g[:, None] if audio.ndim == 2 else g)).astype(np.float32)
+    np.clip(out, -_CEIL_F32, _CEIL_F32, out=out)  # float32 rounding of the last ulp only
+    stats["limit_max_db"] = float(20.0 * np.log10(g.min()))
+    audible = g < 10.0 ** (-LIMIT_ACTIVE_DB / 20.0)  # the exponential tail never ends
+    stats["limit_active_ms"] = float(np.count_nonzero(audible) / sr * 1000.0)
+    return out, stats
+
+
 def _assemble(res: RenderResult, ctx: PairContext, key_shift: int, span: str,
               context_bars: int) -> tuple[np.ndarray, dict]:
     a, b, sr = ctx.a, ctx.b, res.sr
@@ -126,23 +194,14 @@ def _assemble(res: RenderResult, ctx: PairContext, key_shift: int, span: str,
     xb = min(xf, pn, len(tail))
     tail[:xb] = _xfade(mix[wn:wn + xb], tail[:xb])
 
-    audio = np.concatenate([head, body, tail]).astype(np.float32)
-    level = np.max(np.abs(audio), axis=1) if len(audio) else np.zeros(1, np.float32)
-    peak_i = int(np.argmax(level))
-    peak = float(level[peak_i])
-    scale = PEAK / peak if peak > PEAK else 1.0
-    if scale < 1.0:
-        audio *= np.float32(scale)
-        lim = _PEAK_F32  # float32(0.98) rounds up: clip the last ulp so the bound holds
-        np.clip(audio, -lim, lim, out=audio)
+    audio, limit_stats = limit_peaks(np.concatenate([head, body, tail]), sr)
     out_start = a_exit_n - a_from
     markers = {
         "a_exit_s": float(res.a_start_s), "b_landing_s": float(res.b_landing_s),
         "out_start_s": out_start / sr, "out_landing_s": (out_start + wn) / sr,
         "sr": sr, "span": span, "key_shift": int(key_shift),
         "beatmatched": bool(res.beatmatched), "length_bars": int(res.length_bars),
-        "gain_a": gain_a, "gain_b": gain_b,
-        "peak_scale": float(scale), "peak_s": peak_i / sr,  # where the raw peak was
+        "gain_a": gain_a, "gain_b": gain_b, **limit_stats,
     }
     return audio, markers
 
@@ -152,8 +211,9 @@ def render_stitch(recipe: Recipe, a: TrackAnalysis, b: TrackAnalysis, span: str 
     """Final-quality stitch of A into B; returns ((n, 2) float32 audio, markers).
 
     ``span="preview"`` keeps ``context_bars`` of A's bars before the window and of B's bars
-    after the landing. A preview is a separate output and is scaled by its own peak, so it
-    can be slightly louder than the same passage in the full render.
+    after the landing. Both spans go through the same master limiter (``limit_peaks``);
+    it acts only around overs, so a preview matches the same passage of the full render
+    except within ~LIMIT_RELEASE_S of an over that only one of them contains.
     """
     if span not in SPANS:
         raise ValueError(f"span must be one of {SPANS}, got {span!r}")
@@ -260,7 +320,8 @@ def main(argv=None) -> StitchResult:
     print(f"key_shift     {res.recipe.key_shift} (pitch enabled: {res.pitch_enabled})")
     m = res.markers
     print(f"level match   A x{m['gain_a']:.3f}, B x{m['gain_b']:.3f}")
-    print(f"peak scale    x{m['peak_scale']:.3f} (raw peak at {_mmss(m['peak_s'])})")
+    print(f"limiter       raw peak {m['raw_peak']:.3f} at {_mmss(m['raw_peak_s'])}, "
+          f"max {m['limit_max_db']:.2f} dB, active {m['limit_active_ms']:.0f} ms")
     print(f"elapsed       {elapsed:.1f} s")
     return res
 
