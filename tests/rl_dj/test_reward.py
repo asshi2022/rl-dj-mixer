@@ -111,32 +111,46 @@ def test_intent_bonus_tapers_for_slams():
     assert reward_mod.intent_curve(3.0) == reward_mod.intent_curve(12.0) == 1.0
 
 
-def test_harmonic_clash_higher_for_tritone():
+def _harm_result(a_other, b_other, n):
+    a, b = _silent_lanes(n), _silent_lanes(n)
+    a["other"], b["other"] = a_other, b_other
+    return _result(a, b, n)
+
+
+def _clash(a_other, b_other, n):
+    m = evaluate(_harm_result(a_other, b_other, n), make_recipe(), _ctx())
+    return m["harmonic_clash_penalty"]
+
+
+TRIADS = {"C": ["C", "E", "G"], "G": ["G", "B", "D"], "F#": ["F#", "A#", "C#"]}
+
+
+def test_harmonic_clash_triads_compatible_vs_tritone():
+    # C major vs G major (adjacent Camelot keys) blend fine; C major vs F# major clashes
     n = int(4 * BAR_N)
-
-    def clash(b_root):
-        a, b = _silent_lanes(n), _silent_lanes(n)
-        a["other"] = _chord(["C", "E", "G"], n)
-        triads = {"F#": ["F#", "A#", "C#"], "G": ["G", "B", "D"]}
-        b["other"] = _chord(triads[b_root], n)
-        return evaluate(_result(a, b, n), make_recipe(), _ctx())["harmonic_clash_penalty"]
-
-    tritone, fifth = clash("F#"), clash("G")
-    assert tritone > fifth
-    assert 0.0 <= fifth <= tritone <= 1.0
+    c_major = _chord(TRIADS["C"], n)
+    adjacent = _clash(c_major, _chord(TRIADS["G"], n), n)
+    tritone = _clash(c_major, _chord(TRIADS["F#"], n), n)
+    assert adjacent < 0.15
+    assert tritone > 0.5
 
 
 def test_harmonic_clash_measures_consonance_of_single_tones():
     n = int(4 * BAR_N)
+    c = _rich(PITCH["C"], n)
+    assert _clash(c, _rich(PITCH["C"], n), n) == pytest.approx(0.0, abs=0.02)
+    assert _clash(c, _rich(PITCH["G"], n), n) < 0.15
+    assert _clash(c, _rich(PITCH["F#"], n), n) > 0.5
 
-    def clash(b_name):
-        a, b = _silent_lanes(n), _silent_lanes(n)
-        a["other"], b["other"] = _rich(PITCH["C"], n), _rich(PITCH[b_name], n)
-        return evaluate(_result(a, b, n), make_recipe(), _ctx())["harmonic_clash_penalty"]
 
-    unison, fifth, tritone = clash("C"), clash("G"), clash("F#")
-    assert unison < fifth
-    assert tritone - fifth >= 0.3
+def test_harmonic_clash_grows_with_overlap_duration():
+    n = int(8 * BAR_N)
+    c = _rich(PITCH["C"], n)
+
+    def overlap(bars):
+        return _clash(c, _rich(PITCH["F#"], n) * _bars_mask(n, 2, bars), n)
+
+    assert 0.0 < overlap(1) < overlap(4)
 
 
 def test_harmonic_clash_zero_when_one_side_silent():
@@ -144,7 +158,7 @@ def test_harmonic_clash_zero_when_one_side_silent():
     a, b = _silent_lanes(n), _silent_lanes(n)
     a["other"] = _chord(["C", "E", "G"], n)
     m = evaluate(_result(a, b, n), make_recipe(), _ctx())
-    assert m["harmonic_clash_penalty"] == pytest.approx(0.0, abs=1e-6)
+    assert m["harmonic_clash_penalty"] == 0.0
 
 
 def test_vocal_overlap_penalised():

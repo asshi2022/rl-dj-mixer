@@ -79,8 +79,10 @@ ACTIVE_MIX_DB = -20.0
 # one bar even a 1-bar clash of two vocals alone tops out at 1 - exp(-0.71) = 0.51.
 CLASH_TAU_BARS = 0.5
 
-# Harmonic clash: beat-smoothed CQT chroma of the pitched lanes of each side, consonance through
-# an interval-class kernel (index = semitones from A's pitch class to B's).
+# Harmonic clash: beat-smoothed CQT chroma of the pitched lanes of each side (mean-removed,
+# L2-normalised), consonance through an interval-class kernel (index = semitones from A's
+# pitch class to B's). Frames with consonance >= CONS_OK cost nothing; the clash seconds are
+# turned into a penalty like the overlaps, with tau = HARMONIC_TAU_BARS bars.
 HARMONIC_LANES = ("bass", "other", "vocals")
 INTERVAL_CONSONANCE = np.array([
     1.0,   # unison / octave
@@ -96,6 +98,8 @@ INTERVAL_CONSONANCE = np.array([
     -0.3,  # minor 7th
     -0.8,  # major 7th
 ])
+CONS_OK = 0.3
+HARMONIC_TAU_BARS = 1.0
 CONSONANCE_KERNEL = np.array([[INTERVAL_CONSONANCE[(j - i) % 12] for j in range(12)]
                               for i in range(12)])
 
@@ -262,15 +266,22 @@ def _overlap(a, b, mix_r, sr, tau_s):
 
 
 def _smooth_chroma(y, sr, k):
+    """Beat-smoothed chroma per frame, mean-removed and L2-normalised (pitch-class profile
+    relative to its own average, so dense material does not drift toward the kernel mean)."""
     # CQT chroma: STFT chroma at n_fft=2048 leaks a C into C#/B (bins wider than a semitone
     # below ~300 Hz), which the kernel then reads as minor-2nd clashes
     c = librosa.feature.chroma_cqt(y=y, sr=sr, hop_length=HOP)
     c = uniform_filter1d(c, k, axis=1, mode="nearest")
-    return c / (c.sum(axis=0, keepdims=True) + EPS)
+    c = c - c.mean(axis=0, keepdims=True)
+    return c / (np.linalg.norm(c, axis=0, keepdims=True) + EPS)
 
 
-def _harmonic_clash(a, b, mix_r, sr, beat_s):
-    """Weighted mean over co-active frames of (1 - consonance) / 2, consonance = cA . K . cB."""
+def _harmonic_clash(a, b, mix_r, sr, beat_s, tau_s):
+    """Saturating key-clash penalty: 1 - exp(-sum_t w_t * clash_t * hop/sr / tau).
+
+    clash_t = clip((CONS_OK - cons_t) / (CONS_OK + 1), 0, 1) with cons_t = cA . K . cB, so
+    compatible material costs ~0; w_t = min/max of the two sides' RMS where both are active.
+    """
     ra, rb, mr = _frames(_rms_env(a), _rms_env(b), mix_r)
     both = _active(ra, mr) & _active(rb, mr)
     if not both.any():
@@ -281,9 +292,9 @@ def _harmonic_clash(a, b, mix_r, sr, beat_s):
     n = min(ca.shape[1], cb.shape[1], len(weight))
     ca, cb, weight = ca[:, :n], cb[:, :n], weight[:n]
     consonance = np.einsum("it,ij,jt->t", ca, CONSONANCE_KERNEL, cb)
-    clash = np.clip((1.0 - consonance) / 2.0, 0.0, 1.0)
-    total = float(weight.sum())
-    return float(np.sum(weight * clash) / total) if total > EPS else 0.0
+    clash = np.clip((CONS_OK - consonance) / (CONS_OK + 1.0), 0.0, 1.0)
+    clash_s = float(np.sum(weight * clash)) * HOP / sr
+    return float(1.0 - np.exp(-clash_s / tau_s))
 
 
 # --------------------------------------------------------------------------- control / intent
@@ -358,7 +369,8 @@ def evaluate(result, recipe, ctx) -> dict:
         "beat_alignment": _beat_alignment(sum(a_lanes.values()), sr,
                                           _window_downbeats(result, b), result.bar_n),
         "harmonic_clash_penalty": _harmonic_clash(a_harm, b_harm, mix_r, sr,
-                                                  bar_s / BEATS_PER_BAR),
+                                                  bar_s / BEATS_PER_BAR,
+                                                  HARMONIC_TAU_BARS * bar_s),
         "camelot_score": float(camelot_score(camelot_distance(
             a.camelot, shift_camelot(b.camelot, recipe.key_shift)))),
         "energy_score": _energy_score(landing, sr),
