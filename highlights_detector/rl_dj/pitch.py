@@ -13,6 +13,7 @@ import soundfile as sf
 from highlights_detector.rl_dj.audio_ops import time_stretch
 
 PROJECT_ROOT = Path(__file__).parents[2]
+RB_HEADROOM = 0.5  # input peak fed to the rubberband CLI (its output is clamped to +-1)
 
 
 def find_rubberband() -> str | None:
@@ -45,11 +46,17 @@ def _run_cli(y: np.ndarray, sr: int, args: list[str]) -> np.ndarray:
     fd_out, out_path = tempfile.mkstemp(suffix=".wav")
     os.close(fd_out)
     try:
-        sf.write(in_path, np.asarray(y, dtype=np.float32), sr, subtype="FLOAT")
-        subprocess.run([exe, "-3", *args, in_path, out_path],
+        # The CLI clamps its output to [-1, 1] and, by default, restarts with reduced gain
+        # when that clips -- decoded mp3s and summed stems often peak above 1, which cost
+        # B's shifted tail ~3 dB. Feed it 6 dB of headroom and undo the scale afterwards.
+        y = np.asarray(y, dtype=np.float32)
+        peak = float(np.max(np.abs(y))) if y.size else 0.0
+        g = RB_HEADROOM / peak if peak > RB_HEADROOM else 1.0
+        sf.write(in_path, y * np.float32(g), sr, subtype="FLOAT")
+        subprocess.run([exe, "-3", "--ignore-clipping", *args, in_path, out_path],
                        check=True, capture_output=True)
         out, _ = sf.read(out_path, dtype="float32", always_2d=y.ndim == 2)
-        return out
+        return out / np.float32(g) if g != 1.0 else out
     finally:
         for p in (in_path, out_path):
             try:

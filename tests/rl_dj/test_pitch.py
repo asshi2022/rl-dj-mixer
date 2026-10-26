@@ -49,3 +49,26 @@ def test_pitch_shift_up_one_semitone():
 def test_pitch_shift_zero_is_identity():
     y = _tone()
     assert pitch_shift(y, 22050, 0) is y
+
+
+def _rms_db(y):
+    return 20.0 * np.log10(float(np.sqrt(np.mean(np.square(y, dtype=np.float64)))))
+
+
+@needs_rb
+@pytest.mark.parametrize("op", ["shift", "stretch"])
+def test_hot_input_keeps_its_level(op):
+    """Decoded mp3s peak above 1.0; the rubberband CLI clamps at 1 and by default restarts
+    with reduced gain. Processing must be scale-invariant: a hot input comes out at the same
+    relative level as a quiet one."""
+    def run(y):
+        if op == "shift":
+            return pitch_shift(y, 22050, -1)
+        return stretch_to_length(y, 22050, int(len(y) * 1.05), "final")
+
+    x = _tone(dur=2.0)
+    mid = slice(4410, -4410)  # skip rubberband's edge ramps
+    quiet = _rms_db(run(0.3 * x)[mid]) - _rms_db(0.3 * x[mid])
+    hot = run(1.5 * x)
+    assert np.max(np.abs(hot)) > 1.2  # not clamped at 1.0
+    assert abs((_rms_db(hot[mid]) - _rms_db(1.5 * x[mid])) - quiet) < 0.1
