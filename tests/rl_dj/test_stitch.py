@@ -216,6 +216,9 @@ def test_stitch_tracks_orchestrates(track_factory, monkeypatch):
         assert want in texts
     search_fracs = [f for f, t in calls if t.startswith("Searching")]
     assert min(search_fracs) >= 0.5 and max(search_fracs) <= 0.9
+    # the final render places the transition where the search-rate window did
+    assert abs(res.a_exit_s - res.window.a_start_s) <= 1.0 / 22050
+    assert res.length_bars == res.window.length_bars
 
 
 def test_cli_writes_file(track_factory, monkeypatch, tmp_path, capsys):
@@ -230,6 +233,7 @@ def test_cli_writes_file(track_factory, monkeypatch, tmp_path, capsys):
     assert sr == FINAL_SR and data.shape[1] == 2
     text = capsys.readouterr().out
     assert "final_reward" in text and "elapsed" in text and "beatmatched" in text
+    assert "level match" in text and "peak scale" in text
 
 
 def _detune_mix(track, offset=0.2):
@@ -258,3 +262,136 @@ def test_no_clicks_when_stems_differ_from_original(track_factory, monkeypatch, s
     assert all(j <= 2.0 * elsewhere for j in near) == ok
     if not ok:
         assert all(j > 2.0 * elsewhere for j in near)  # both seams would click
+
+
+# --------------------------------------------------------------------------- seam levels
+
+ONE_A = {"vocals": None, "drums": None, "bass": None, "other": 523.0}
+ONE_B = {"vocals": 440.0, "drums": None, "bass": None, "other": None}
+# A at full gain into the window, B silent there; A gone and B at full gain at the landing
+SEAM_RECIPE = dict(length_bars=4, a=flat_lane(fade=(0.5, 1.0)), b=flat_lane(fade=(0.5, 0.875)))
+
+
+def _rms(y):
+    return float(np.sqrt(np.mean(np.square(y, dtype=np.float64))))
+
+
+def _db(x, ref):
+    return 20.0 * np.log10(x / ref)
+
+
+def _ms(sr, ms):
+    return int(round(ms * sr / 1000.0))
+
+
+def _seams(m):
+    return [round(m["out_start_s"] * FINAL_SR), round(m["out_landing_s"] * FINAL_SR)]
+
+
+def test_seam_level_on_correlated_material(track_factory):
+    """Stems == original on both sides: the crossfade must not bump the level (equal-gain)."""
+    a = track_factory(name="a", freqs=ONE_A, amp=0.3)
+    b = track_factory(name="b", freqs=ONE_B, amp=0.3)
+    audio, m = render_stitch(make_recipe(**SEAM_RECIPE), a, b)
+    sr = FINAL_SR
+    for s in _seams(m):
+        # the seam: +-10 ms around the join plus the rest of the 20 ms crossfade after it
+        seam = audio[s - _ms(sr, 10): s + _ms(sr, 30)]
+        around = np.concatenate([audio[s - _ms(sr, 110): s - _ms(sr, 10)],
+                                 audio[s + _ms(sr, 30): s + _ms(sr, 130)]])
+        assert np.max(np.abs(audio[s - _ms(sr, 10): s + _ms(sr, 10)])) \
+            <= 1.05 * np.max(np.abs(around))
+        assert abs(_db(_rms(seam), _rms(around))) <= 0.5
+
+
+def _quieten_stems(track, db=-2.0):
+    import soundfile as sf
+
+    from highlights_detector.rl_dj.recipe import LANES
+
+    for lane in LANES:
+        f = f"{track.stem_dir}/{lane}.wav"
+        y, sr = sf.read(f, dtype="float32")
+        sf.write(f, y * np.float32(10 ** (db / 20)), sr, subtype="FLOAT")
+
+
+def test_stems_level_matched_to_original(track_factory):
+    """Stems 2 dB quieter than the mix: no level step across either seam (< 0.5 dB)."""
+    a = track_factory(name="a", freqs=ONE_A, amp=0.3)
+    b = track_factory(name="b", freqs=ONE_B, amp=0.3)
+    _quieten_stems(a)
+    _quieten_stems(b)
+    audio, m = render_stitch(make_recipe(**SEAM_RECIPE), a, b)
+    sr = FINAL_SR
+    for s in _seams(m):
+        before = audio[s - _ms(sr, 120): s - _ms(sr, 20)]
+        after = audio[s + _ms(sr, 40): s + _ms(sr, 140)]
+        assert abs(_db(_rms(after), _rms(before))) < 0.5
+
+
+def test_level_match_gain_is_clipped(track_factory):
+    a = track_factory(name="a", freqs=ONE_A, amp=0.3)
+    b = track_factory(name="b", freqs=ONE_B, amp=0.3)
+    _quieten_stems(a, db=-12.0)  # 4x quieter: the gain stops at 1.4
+    audio, m = render_stitch(make_recipe(**SEAM_RECIPE), a, b)
+    assert m["gain_a"] == pytest.approx(stitch_mod.LEVEL_MATCH_RANGE[1])
+    assert m["gain_b"] == pytest.approx(1.0, abs=0.02)
+
+
+def test_preview_context_in_each_tracks_bars_fallback(track_factory):
+    """Far tempos (fallback path): context before the window in A's bars, after in B's."""
+    a = track_factory(name="a", bpm=120.0)  # 2.0 s bars
+    b = track_factory(name="b", bpm=160.0, freqs=B_FREQS)  # 1.5 s bars
+    recipe = make_recipe(length_bars=4)
+    ctx_bars = 4
+    prev, m = render_stitch(recipe, a, b, span="preview", context_bars=ctx_bars)
+    assert m["beatmatched"] is False
+    assert m["out_start_s"] == pytest.approx(ctx_bars * 2.0, abs=1e-3)
+    assert len(prev) / FINAL_SR - m["out_landing_s"] == pytest.approx(ctx_bars * 1.5, abs=1e-3)
+
+
+# --------------------------------------------------------------------------- CLI
+
+
+def test_mmss_rounds_before_splitting():
+    assert stitch_mod._mmss(59.9996) == "01:00.000"
+    assert stitch_mod._mmss(145.18) == "02:25.180"
+
+
+def _cli_pair(track_factory, monkeypatch):
+    a, b = _pair(track_factory)
+    by_path = {a.path: a, b.path: b}
+    calls = []
+
+    def fake_analyze(path, **kw):
+        calls.append(path)
+        return by_path[path]
+
+    monkeypatch.setattr(stitch_mod, "analyze_track", fake_analyze)
+    return a, b, calls
+
+
+def test_cli_writes_mp3(track_factory, monkeypatch, tmp_path):
+    import soundfile as sf
+
+    a, b, _ = _cli_pair(track_factory, monkeypatch)
+    out = tmp_path / "x.mp3"
+    stitch_mod.main([a.path, b.path, "-o", str(out), "-n", "1"])
+    data, sr = sf.read(out)
+    assert sr == FINAL_SR and data.ndim == 2 and len(data) > FINAL_SR
+
+
+def test_cli_rejects_unknown_format_before_analysis(track_factory, monkeypatch, tmp_path):
+    a, b, calls = _cli_pair(track_factory, monkeypatch)
+    with pytest.raises(SystemExit):
+        stitch_mod.main([a.path, b.path, "-o", str(tmp_path / "x.xyz"), "-n", "1"])
+    assert calls == []
+
+
+def test_cli_rejects_unwritable_dir_before_analysis(track_factory, monkeypatch, tmp_path):
+    a, b, calls = _cli_pair(track_factory, monkeypatch)
+    blocker = tmp_path / "a_file"
+    blocker.write_text("not a directory")
+    with pytest.raises(SystemExit):
+        stitch_mod.main([a.path, b.path, "-o", str(blocker / "out.wav"), "-n", "1"])
+    assert calls == []
