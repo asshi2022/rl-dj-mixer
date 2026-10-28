@@ -227,7 +227,7 @@ def _entries(vocal, drop, loud_db, downbeats, duration, raw_drop) -> list[Cue]:
         zone = [b for b in range(first, n) if ok(b)]
         if zone:
             b = max(zone, key=lambda k: (float(raw_drop[k]), float(loud_db[k]), -k))
-        else:
+        else:  # empty zone: LEAD_IN_BARS may lie past the limit, by design
             b = first
         cues = [Cue(float(downbeats[b]), b, 0.0, "fallback")]
     return cues
@@ -258,7 +258,7 @@ def _exits(phrase_bars, downbeats, duration, bar_vocal, main_bar) -> list[Cue]:
                 score = 1.0 - min(bar_vocal[b - 1], bar_vocal[b])
                 cues.append(Cue(float(downbeats[b]), b, float(score), "phrase"))
     if not cues:  # nothing fits at all, keep one exit anyway
-        b = max(LEAD_IN_BARS, n - 8)
+        b = max(LEAD_IN_BARS, n - PHRASE_BARS)
         return [Cue(float(downbeats[b]), b, 0.0, "fallback")]
     cues = sorted(cues, key=lambda c: (-c.score, c.time))[:MAX_EXITS]
     return sorted(cues, key=lambda c: c.time)

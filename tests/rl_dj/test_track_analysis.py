@@ -9,6 +9,8 @@ from highlights_detector.rl_dj.recipe import MAX_ENTRIES, MAX_EXITS
 from highlights_detector.rl_dj.track_analysis import (
     TrackAnalysis,
     analyze_track,
+    _entries,
+    _exits,
     entry_limit_s,
     exit_limit_s,
     load_lanes,
@@ -136,7 +138,7 @@ def test_exits_on_phrases_and_capped(tmp_path):
     assert times == sorted(times)
     for e in t.exits:
         assert e.bar % 8 == t.main_highlight_bar % 8
-        assert 4 <= e.bar <= n_bars - 4
+        assert 8 <= e.bar <= n_bars - 4
         assert e.time == pytest.approx(t.downbeats[e.bar])
     assert all(b % 8 == t.main_highlight_bar % 8 for b in t.phrase_bars)
     assert t.phrase_bars.dtype.kind == "i"
@@ -254,6 +256,8 @@ def test_zone_limits():
     assert entry_limit_s(100.0) == pytest.approx(40.0)
     assert exit_limit_s(200.0) == pytest.approx(160.0)
     assert exit_limit_s(100.0) == pytest.approx(60.0)
+    assert entry_limit_s(120.0) == pytest.approx(24.0)
+    assert exit_limit_s(120.0) == pytest.approx(96.0)
 
 
 def test_entries_within_20_percent(tmp_path):
@@ -294,3 +298,36 @@ def test_short_track_exit_zone_60_percent(tmp_path):
     t = _analyze(tmp_path, path, sep)
     assert t.exits
     assert all(e.time >= 0.6 * t.duration - 1e-6 for e in t.exits)
+
+
+def test_entry_fallback_picks_best_in_zone_bar():
+    downbeats = np.arange(100) * 2.0  # 200 s -> zone is bars 4..20
+    raw = np.zeros(100)
+    raw[60] = 5.0  # big drop outside the zone
+    raw[9] = 0.05  # small in-zone jump (below DROP_MIN, not a candidate)
+    raw[12] = 0.03
+    loud = np.zeros(100)
+    cues = _entries({}, {}, loud, downbeats, 200.0, raw)
+    assert [(c.bar, c.source, c.score) for c in cues] == [(9, "fallback", 0.0)]
+
+
+def test_entry_fallback_tie_breaks_on_loudness():
+    downbeats = np.arange(100) * 2.0
+    loud = np.zeros(100)
+    loud[15] = 3.0  # loudest in zone; louder bar at 70 is outside
+    loud[70] = 9.0
+    cues = _entries({}, {}, loud, downbeats, 200.0, np.zeros(100))
+    assert cues[0].bar == 15 and cues[0].source == "fallback"
+
+
+def test_entry_fallback_empty_zone_uses_lead_in():
+    downbeats = np.arange(100) * 40.0  # first bars far past the limit
+    cues = _entries({}, {}, np.zeros(100), downbeats, 200.0, np.zeros(100))
+    assert cues[0].bar == 4 and cues[0].source == "fallback"
+
+
+def test_exit_last_resort_fallback():
+    # 9 bars of 2 s = 18 s (short: zone >= 10.8 s = bar 6 > n-4); bars after the zone need 4 tail bars -> none fit
+    downbeats = np.arange(9) * 2.0
+    cues = _exits(np.array([5]), downbeats, 18.0, np.zeros(9), 5)
+    assert [(c.bar, c.source, c.score) for c in cues] == [(4, "fallback", 0.0)]
