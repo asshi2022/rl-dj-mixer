@@ -48,24 +48,24 @@ class TransitionWaveformBuilder:
         env_t = np.arange(len(a_env)) * HOP / sr
         duration = len(mix) / sr
 
-        plt.figure(figsize=(14, 4))
-        plt.plot(t, mix, linewidth=0.3, color="grey", alpha=0.6)
-        plt.plot(env_t, a_env, color="red", linewidth=2, label="A (out)")
-        plt.plot(env_t, b_env, color="blue", linewidth=2, label="B (in)")
+        fig, ax = plt.subplots(figsize=(14, 4))
+        ax.plot(t, mix, linewidth=0.3, color="grey", alpha=0.6)
+        ax.plot(env_t, a_env, color="red", linewidth=2, label="A (out)")
+        ax.plot(env_t, b_env, color="blue", linewidth=2, label="B (in)")
 
         for x in bar_grid_times(duration, target_bpm):
-            plt.axvline(x, color="black", linestyle=":", linewidth=0.5, alpha=0.4)
+            ax.axvline(x, color="black", linestyle=":", linewidth=0.5, alpha=0.4)
 
         xt = crossover_time(a_env, b_env, sr)
         if xt is not None:
-            plt.axvline(xt, color="green", linestyle="--", linewidth=2, label="crossover")
+            ax.axvline(xt, color="green", linestyle="--", linewidth=2, label="crossover")
 
-        plt.legend(loc="upper right")
-        plt.xlabel("seconds")
-        plt.title(f"Transition — {recipe.length_bars} bars @ {target_bpm:.0f} BPM")
-        plt.tight_layout()
-        plt.savefig(output_file)
-        plt.close()
+        ax.legend(loc="upper right")
+        ax.set_xlabel("seconds")
+        ax.set_title(f"Transition — {recipe.length_bars} bars @ {target_bpm:.0f} BPM")
+        fig.tight_layout()
+        fig.savefig(output_file)
+        plt.close(fig)
         return output_file
 
 
