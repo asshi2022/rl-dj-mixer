@@ -14,12 +14,16 @@ from .beatgrid import detect_grid
 from .keys import camelot, detect_key
 from .recipe import LANES, MAX_ENTRIES, MAX_EXITS
 
-ANALYSIS_VERSION = "2"
+ANALYSIS_VERSION = "3"
 SEARCH_SR = 22050
 PHRASE_BARS = 8
 LEAD_IN_BARS = 4  # an entry needs at least this many bars of B before it
 TAIL_BARS = 4  # an exit needs at least this many bars of A after it
-MIN_EXIT_BAR = 8
+ENTRY_ZONE = 0.20  # B must land within this fraction of its length
+ENTRY_ZONE_SHORT = 0.40  # ... or this, for tracks shorter than SHORT_TRACK_S
+EXIT_ZONE = 0.80  # A's transition starts at or after this fraction
+EXIT_ZONE_SHORT = 0.60
+SHORT_TRACK_S = 120.0
 MIN_BARS = 8  # fewer bars than this cannot host a transition
 DROP_WINDOW = 4  # local-maximum neighbourhood, in bars
 DROP_MIN = 0.1  # raw drop score below this is noise, not a section start
@@ -196,26 +200,50 @@ def _merge(vocal: dict[int, float], drop: dict[int, float]) -> dict[int, tuple[f
     return out
 
 
-def _entries(vocal, drop, loud_db, downbeats) -> list[Cue]:
+def entry_limit_s(duration: float) -> float:
+    """Latest allowed landing time in B."""
+    return float(duration) * (ENTRY_ZONE_SHORT if duration < SHORT_TRACK_S else ENTRY_ZONE)
+
+
+def exit_limit_s(duration: float) -> float:
+    """Earliest allowed transition start in A."""
+    return float(duration) * (EXIT_ZONE_SHORT if duration < SHORT_TRACK_S else EXIT_ZONE)
+
+
+def _entries(vocal, drop, loud_db, downbeats, duration, raw_drop) -> list[Cue]:
     n = len(downbeats)
-    vocal = {b: s for b, s in vocal.items() if b >= LEAD_IN_BARS}
-    drop = {b: s for b, s in drop.items() if b >= LEAD_IN_BARS}
-    merged = _merge(vocal, drop)
+    limit = entry_limit_s(duration) + 1e-9
+
+    def ok(b):
+        return b >= LEAD_IN_BARS and float(downbeats[b]) <= limit
+
+    vocal = {b: s for b, s in vocal.items() if ok(b)}
+    drop = {b: s for b, s in drop.items() if ok(b)}
+    merged = {b: v for b, v in _merge(vocal, drop).items() if ok(b)}
     ranked = sorted(merged.items(), key=lambda kv: (-kv[1][0], kv[0]))[:MAX_ENTRIES]
     cues = [Cue(float(downbeats[b]), int(b), float(s), src) for b, (s, src) in ranked]
     if not cues:
         first = min(LEAD_IN_BARS, n - 1)
-        b = first + int(np.argmax(loud_db[first:]))
+        zone = [b for b in range(first, n) if ok(b)]
+        if zone:
+            b = max(zone, key=lambda k: (float(raw_drop[k]), float(loud_db[k]), -k))
+        else:
+            b = first
         cues = [Cue(float(downbeats[b]), b, 0.0, "fallback")]
     return cues
 
 
 def _exits(phrase_bars, downbeats, duration, bar_vocal, main_bar) -> list[Cue]:
     n = len(downbeats)
+    limit = exit_limit_s(duration) - 1e-9
+
+    def ok(b):
+        return LEAD_IN_BARS <= b <= n - TAIL_BARS and float(downbeats[b]) >= limit
+
     cues = []
     for b in phrase_bars:
         b = int(b)
-        if not MIN_EXIT_BAR <= b <= n - TAIL_BARS:
+        if not ok(b):
             continue
         t = float(downbeats[b])
         prescore = (
@@ -224,8 +252,13 @@ def _exits(phrase_bars, downbeats, duration, bar_vocal, main_bar) -> list[Cue]:
             + 0.3 * (1.0 - min(bar_vocal[b - 1], bar_vocal[b]))
         )
         cues.append(Cue(t, b, float(prescore), "phrase"))
-    if not cues:  # short track: no phrase bar fits, keep one exit anyway
-        b = max(LEAD_IN_BARS, n - PHRASE_BARS)
+    if not cues:  # no phrase bar in the zone: any downbeat bar there, quietest vocals first
+        for b in range(n):
+            if ok(b):
+                score = 1.0 - min(bar_vocal[b - 1], bar_vocal[b])
+                cues.append(Cue(float(downbeats[b]), b, float(score), "phrase"))
+    if not cues:  # nothing fits at all, keep one exit anyway
+        b = max(LEAD_IN_BARS, n - 8)
         return [Cue(float(downbeats[b]), b, 0.0, "fallback")]
     cues = sorted(cues, key=lambda c: (-c.score, c.time))[:MAX_EXITS]
     return sorted(cues, key=lambda c: c.time)
@@ -329,9 +362,10 @@ def analyze_track(
     bar_bass = _norm_max(_bar_rms(stems["bass"], sr, bounds))
     bar_drums = _norm_max(_bar_rms(stems["drums"], sr, bounds))
 
-    drop = _drop_candidates(_drop_scores(bar_loudness_db, bar_drums, bar_bass))
+    raw_drop = _drop_scores(bar_loudness_db, bar_drums, bar_bass)
+    drop = _drop_candidates(raw_drop)
     vocal = _vocal_candidates(vocal_fn(path, stem_dir), downbeats)
-    entries = _entries(vocal, drop, bar_loudness_db, downbeats)
+    entries = _entries(vocal, drop, bar_loudness_db, downbeats, duration, raw_drop)
     main_bar = entries[0].bar
     phrase_bars = np.arange(main_bar % PHRASE_BARS, len(downbeats), PHRASE_BARS, dtype=int)
     exits = _exits(phrase_bars, downbeats, duration, bar_vocal, main_bar)

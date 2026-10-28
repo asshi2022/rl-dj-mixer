@@ -9,6 +9,8 @@ from highlights_detector.rl_dj.recipe import MAX_ENTRIES, MAX_EXITS
 from highlights_detector.rl_dj.track_analysis import (
     TrackAnalysis,
     analyze_track,
+    entry_limit_s,
+    exit_limit_s,
     load_lanes,
     load_mix,
 )
@@ -84,14 +86,14 @@ def _analyze(tmp_path, path, sep, vocals=(), grid_fn=_grid_fn):
 
 
 def test_drop_detected_at_energy_jump(tmp_path):
-    path, sep = _make_track(tmp_path, jump_bar=16)
+    path, sep = _make_track(tmp_path, jump_bar=10)
     t = _analyze(tmp_path, path, sep)
     assert len(t.downbeats) == N_BARS
     assert len(t.bar_loudness_db) == N_BARS
-    assert any(e.bar == 16 and "drop" in e.source for e in t.entries)
-    e16 = next(e for e in t.entries if e.bar == 16)
-    assert e16.time == pytest.approx(32.0)
-    assert t.main_highlight_bar == 16
+    assert any(e.bar == 10 and "drop" in e.source for e in t.entries)
+    e10 = next(e for e in t.entries if e.bar == 10)
+    assert e10.time == pytest.approx(20.0)
+    assert t.main_highlight_bar == 10
     assert len(t.entries) <= MAX_ENTRIES
 
 
@@ -104,17 +106,17 @@ def test_instrumental_track_has_entries(tmp_path):
 
 
 def test_vocal_and_drop_merge(tmp_path):
-    path, sep = _make_track(tmp_path, jump_bar=16)
-    vocals = [(32.3, 3.0), (34.1, 2.0), (48.1, 6.0), (12.0, 1.0)]  # bars 16, 17, 24, 6
+    path, sep = _make_track(tmp_path, jump_bar=10)
+    vocals = [(20.3, 3.0), (22.1, 2.0), (24.1, 6.0), (12.0, 1.0)]  # bars 10, 11, 12, 6
     t = _analyze(tmp_path, path, sep, vocals=vocals)
     top = t.entries[0]
-    assert top.bar == 16
+    assert top.bar == 10
     assert top.source == "vocal+drop"
     assert top.score == pytest.approx(1.25)
     assert all(top.score > e.score for e in t.entries[1:])
-    assert {e.bar for e in t.entries} == {16, 24, 6}
+    assert {e.bar for e in t.entries} == {10, 12, 6}
     assert all(e.source == "vocal" for e in t.entries[1:])
-    assert not any(e.bar == 17 for e in t.entries)  # absorbed by the drop at 16
+    assert not any(e.bar == 11 for e in t.entries)  # absorbed by the drop at 10
 
 
 def test_entries_need_lead_in(tmp_path):
@@ -125,7 +127,7 @@ def test_entries_need_lead_in(tmp_path):
 
 
 def test_exits_on_phrases_and_capped(tmp_path):
-    path, sep = _make_track(tmp_path, jump_bar=16)
+    path, sep = _make_track(tmp_path, jump_bar=10)
     t = _analyze(tmp_path, path, sep, vocals=[(20.0, 1.0)])
     n_bars = len(t.downbeats)
     assert len(t.exits) >= 1
@@ -134,7 +136,7 @@ def test_exits_on_phrases_and_capped(tmp_path):
     assert times == sorted(times)
     for e in t.exits:
         assert e.bar % 8 == t.main_highlight_bar % 8
-        assert 8 <= e.bar <= n_bars - 4
+        assert 4 <= e.bar <= n_bars - 4
         assert e.time == pytest.approx(t.downbeats[e.bar])
     assert all(b % 8 == t.main_highlight_bar % 8 for b in t.phrase_bars)
     assert t.phrase_bars.dtype.kind == "i"
@@ -166,17 +168,16 @@ def test_grid_backend_unknown_when_missing(tmp_path):
     assert TrackAnalysis.from_json(t.to_json()).grid_backend == "unknown"
 
 
-def test_short_track_gets_fallback_exit(tmp_path):
-    # 14 bars, drop at bar 5 -> phrases 5, 13; none in [8, 10] -> fallback exit
+def test_exit_fallback_when_no_phrase_in_zone(tmp_path):
+    # 14 bars (28 s), drop at bar 5 -> phrases 5, 13; zone >= 16.8 s is bars 9..10 -> no phrase there,
+    # so every downbeat bar in the zone with a tail is an exit candidate
     path, sep = _make_track(tmp_path, jump_bar=5, n_bars=14)
     t = _analyze(tmp_path, path, sep)
     assert t.main_highlight_bar == 5
-    assert len(t.exits) == 1
-    ex = t.exits[0]
-    assert ex.source == "fallback"
-    assert ex.score == 0.0
-    assert ex.bar == max(4, 14 - 8)
-    assert ex.time == pytest.approx(t.downbeats[ex.bar])
+    assert {e.bar for e in t.exits} == {9, 10}
+    for e in t.exits:
+        assert e.time >= exit_limit_s(t.duration)
+        assert e.time == pytest.approx(t.downbeats[e.bar])
 
 
 def test_too_short_track_raises(tmp_path):
@@ -246,3 +247,50 @@ def test_empty_span_returns_empty_arrays(tmp_path, mono):
         assert load_mix(t, sr=44100, mono=mono, start_s=start, end_s=end).shape == shape
         for y in load_lanes(t, sr=44100, mono=mono, start_s=start, end_s=end).values():
             assert y.shape == shape
+
+
+def test_zone_limits():
+    assert entry_limit_s(200.0) == pytest.approx(40.0)
+    assert entry_limit_s(100.0) == pytest.approx(40.0)
+    assert exit_limit_s(200.0) == pytest.approx(160.0)
+    assert exit_limit_s(100.0) == pytest.approx(60.0)
+
+
+def test_entries_within_20_percent(tmp_path):
+    # 200 s track, vocal cues at 15 % (30 s) and 60 % (120 s)
+    path, sep = _make_track(tmp_path, jump_bar=None, n_bars=100)
+    t = _analyze(tmp_path, path, sep, vocals=[(30.0, 1.0), (120.0, 1.0)])
+    assert [e.bar for e in t.entries] == [15]
+    assert all(e.time <= 0.2 * t.duration + 1e-6 for e in t.entries)
+
+
+def test_short_track_entry_zone_40_percent(tmp_path):
+    # 100 s track, cue at 35 % -> kept; cue at 60 % -> dropped
+    path, sep = _make_track(tmp_path, jump_bar=None, n_bars=50)
+    t = _analyze(tmp_path, path, sep, vocals=[(35.0, 1.0), (60.0, 1.0)])
+    assert [e.bar for e in t.entries] == [17]
+    assert t.entries[0].time <= 0.4 * t.duration
+
+
+def test_entry_fallback_inside_zone(tmp_path):
+    # only drop at 70 % of a 200 s track
+    path, sep = _make_track(tmp_path, jump_bar=70, n_bars=100)
+    t = _analyze(tmp_path, path, sep)
+    assert [e.source for e in t.entries] == ["fallback"]
+    assert t.entries[0].time <= 0.2 * t.duration + 1e-6
+    assert t.entries[0].bar >= 4
+
+
+def test_exits_after_80_percent(tmp_path):
+    path, sep = _make_track(tmp_path, jump_bar=10, n_bars=100)
+    t = _analyze(tmp_path, path, sep)
+    assert t.exits
+    assert all(e.time >= 0.8 * t.duration - 1e-6 for e in t.exits)
+    assert all(e.bar <= t.n_bars - 4 for e in t.exits)
+
+
+def test_short_track_exit_zone_60_percent(tmp_path):
+    path, sep = _make_track(tmp_path, jump_bar=10, n_bars=50)
+    t = _analyze(tmp_path, path, sep)
+    assert t.exits
+    assert all(e.time >= 0.6 * t.duration - 1e-6 for e in t.exits)
