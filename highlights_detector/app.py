@@ -4,6 +4,7 @@ import pandas as pd
 from . import build_analyzer
 from .config import AnalysisConfig
 from .models import Candidate
+from .rl_dj.stitch_ui import build_stitch_tab
 from .waveform import WaveformBuilder
 
 config = AnalysisConfig()
@@ -47,23 +48,27 @@ def process(song_file: str) -> list:
 
 
 with gr.Blocks(title="Music Highlight Detector") as demo:
+    with gr.Tabs():
+        with gr.Tab("🎵 Highlights"):
+            gr.Markdown("# 🎵 Music Highlight Detector")
 
-    gr.Markdown("# 🎵 Music Highlight Detector")
+            audio_input = gr.Audio(type="filepath", label="Upload Audio")
+            analyze_button = gr.Button("Analyze")
 
-    audio_input = gr.Audio(type="filepath", label="Upload Audio")
-    analyze_button = gr.Button("Analyze")
+            waveform_output = gr.Image()
+            table_output = gr.Dataframe()
 
-    waveform_output = gr.Image()
-    table_output = gr.Dataframe()
+            with gr.Row():
+                highlight_players = [
+                    gr.Audio(label=f"Top {rank}")
+                    for rank in range(1, config.top_n + 1)
+                ]
 
-    with gr.Row():
-        highlight_players = [
-            gr.Audio(label=f"Top {rank}")
-            for rank in range(1, config.top_n + 1)
-        ]
+            analyze_button.click(
+                fn=process,
+                inputs=audio_input,
+                outputs=[waveform_output, table_output, *highlight_players],
+            )
 
-    analyze_button.click(
-        fn=process,
-        inputs=audio_input,
-        outputs=[waveform_output, table_output, *highlight_players],
-    )
+        with gr.Tab("🎚 Stitch"):
+            build_stitch_tab()

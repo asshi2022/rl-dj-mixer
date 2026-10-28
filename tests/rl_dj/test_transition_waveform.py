@@ -38,3 +38,15 @@ def test_build_writes_png(tmp_path):
     out = str(tmp_path / "wf.png")
     assert TransitionWaveformBuilder().build(res, rec, 120.0, out) == out
     assert (tmp_path / "wf.png").stat().st_size > 0
+
+
+def test_overview_png_written(tmp_path):
+    from types import SimpleNamespace
+    from highlights_detector.rl_dj.transition_waveform import StitchOverviewBuilder
+    sr = 44100
+    audio = (0.3 * np.random.default_rng(0).standard_normal((sr * 10, 2))).astype(np.float32)
+    res = SimpleNamespace(audio=audio, sr=sr, out_start_s=3.0, out_landing_s=6.0,
+                          a_exit_s=63.0, b_landing_s=40.0)
+    out = str(tmp_path / "ov.png")
+    assert StitchOverviewBuilder().build(res, out) == out
+    assert (tmp_path / "ov.png").stat().st_size > 0

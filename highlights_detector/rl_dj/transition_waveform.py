@@ -67,3 +67,46 @@ class TransitionWaveformBuilder:
         plt.savefig(output_file)
         plt.close()
         return output_file
+
+
+def _mmss(s: float) -> str:
+    m, sec = divmod(int(round(s)), 60)
+    return f"{m:02d}:{sec:02d}"
+
+
+class StitchOverviewBuilder:
+    """Whole-stitch waveform: A red, transition red->blue gradient, B blue, cue markers."""
+
+    BINS = 3000
+
+    def build(self, result, output_file="stitch_overview.png") -> str:
+        sr = result.sr
+        y = np.abs(np.asarray(result.audio, dtype=np.float32))
+        y = y.max(axis=1) if y.ndim == 2 else y
+        n = len(y)
+        bins = max(1, min(self.BINS, n))
+        edges = np.linspace(0, n, bins + 1).astype(int)
+        peaks = np.array([y[a:b].max() if b > a else 0.0 for a, b in zip(edges[:-1], edges[1:])])
+        t = (edges[:-1] + edges[1:]) / 2 / sr
+        start, land = result.out_start_s, result.out_landing_s
+        red, blue = np.array([0.85, 0.15, 0.15]), np.array([0.15, 0.3, 0.85])
+        frac = np.clip((t - start) / max(land - start, 1e-9), 0.0, 1.0)
+        colors = [tuple(red * (1 - f) + blue * f) for f in frac]
+        width = (n / sr) / bins
+
+        fig, ax = plt.subplots(figsize=(14, 3))
+        ax.bar(t, peaks, width=width, color=colors, linewidth=0)
+        ax.bar(t, -peaks, width=width, color=colors, linewidth=0)
+        ax.axvspan(start, land, color="grey", alpha=0.12)
+        top = ax.get_ylim()[1]
+        for x, label in ((start, f"exit A {_mmss(result.a_exit_s)}"),
+                         (land, f"drop B {_mmss(result.b_landing_s)}")):
+            ax.axvline(x, color="black", linestyle="--", linewidth=1)
+            ax.text(x, top, " " + label, va="top", ha="left", fontsize=9)
+        ax.set_xlim(0, n / sr)
+        ax.set_xlabel("seconds (stitched output)")
+        ax.set_yticks([])
+        fig.tight_layout()
+        fig.savefig(output_file)
+        plt.close(fig)
+        return output_file
