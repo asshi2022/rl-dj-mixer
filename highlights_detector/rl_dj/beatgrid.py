@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-MAX_STRETCH = 0.10
+MAX_STRETCH = 0.08
 _ANALYSIS_SR = 22050
 _MODEL = None
 _HOP = 128  # fine frame grid so BPM is not quantised by 23 ms frames

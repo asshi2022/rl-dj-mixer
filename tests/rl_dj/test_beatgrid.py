@@ -56,9 +56,19 @@ def test_fold_tempo_half_double():
     assert m == 2.0
     assert abs(ratio - 142.9 / 171.4) < 1e-3
     assert beatmatchable(0.8337) is False
-    m, ratio = fold_tempo(85.7, 93.7)
+    m, ratio = fold_tempo(85.7, 93.7)  # +9.3 %: beyond the 8 % cap
+    assert m == 1.0
+    assert beatmatchable(ratio) is False
+    m, ratio = fold_tempo(85.7, 91.0)
     assert m == 1.0
     assert beatmatchable(ratio) is True
+
+
+def test_max_stretch_is_8_percent():
+    from highlights_detector.rl_dj.beatgrid import MAX_STRETCH
+    assert MAX_STRETCH == 0.08
+    assert beatmatchable(1.09) is False
+    assert beatmatchable(1.07) is True
 
 
 @pytest.mark.slow

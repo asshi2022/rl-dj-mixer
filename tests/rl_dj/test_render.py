@@ -363,3 +363,29 @@ def test_final_mode_stereo_stretch_and_key_shift(track_factory):
         seg = e[c - half:c + half]
         centroid = c - half + float(np.sum(np.arange(len(seg)) * seg) / seg.sum())
         assert abs(centroid - c) <= 0.010 * sr, (k, (centroid - c) / sr)
+
+
+def _vocal_ctx(track_factory, a_bpm, b_bpm):
+    a = track_factory(name="a", bpm=a_bpm, n_bars=40)
+    b = track_factory(name="b", bpm=b_bpm, n_bars=40, freqs={"vocals": 330.0})
+    return PairContext.build(a, b)
+
+
+def test_a_vocal_gone_after_first_bar_when_stretched(track_factory):
+    # 7 % stretch (A 100 -> B 93 BPM): audible on a vocal. (93.7 -> 85.7 is 8.5 %: fallback now.)
+    ctx = _vocal_ctx(track_factory, 100.0, 93.0)
+    assert ctx.beatmatched and abs(ctx.ratio - 1) > render_mod.VOCAL_STRETCH_LIMIT
+    res = render_window(make_recipe(length_bars=4, a=flat_lane(fade=(0.0, 1.0))), ctx)
+    one_bar = res.window_n // res.length_bars
+    assert np.max(np.abs(res.a_lanes["vocals"][one_bar + 2:])) == 0.0
+    assert np.max(np.abs(res.a_lanes["vocals"][: one_bar // 4])) > 0.0
+    # instrumental stems still stretch through the window
+    assert np.max(np.abs(res.a_lanes["other"][res.window_n // 2: res.window_n - 100])) > 0.0
+
+
+def test_a_vocal_untouched_for_small_stretch(track_factory):
+    ctx = _vocal_ctx(track_factory, 100.0, 102.0)  # ratio 1.02
+    assert ctx.beatmatched and abs(ctx.ratio - 1) <= render_mod.VOCAL_STRETCH_LIMIT
+    res = render_window(make_recipe(length_bars=4, a=flat_lane(fade=(0.0, 1.0))), ctx)
+    one_bar = res.window_n // res.length_bars
+    assert np.max(np.abs(res.a_lanes["vocals"][one_bar * 2: one_bar * 3])) > 0.0

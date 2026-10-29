@@ -25,6 +25,8 @@ POST_ROLL_BARS = 2
 FALLBACK_BARS = 4
 FALLBACK_LOW_LANES = ("drums", "bass")
 FALLBACK_LOW_END = 0.5  # A's drums/bass are gone by mid-window on the fallback path
+# A's vocal is gone within the first bar when the stretch exceeds this (instruments still stretch)
+VOCAL_STRETCH_LIMIT = 0.03
 # LRU size per cache. Task 9's search samples only the top 4 (exit, entry) pairs:
 # <= 12 A keys (4 exits x 3 L) and <= 27 B keys (3 entries x 3 L x 3 shifts).
 CACHE_MAX = 32
@@ -235,6 +237,8 @@ def render_window(recipe: Recipe, ctx: PairContext) -> RenderResult:
         fs, fe = sa.fade_start, sa.fade_end
         if not ctx.beatmatched:
             fs, fe = _fallback_fades(lane, fs, fe)
+        elif lane == "vocals" and abs(ctx.ratio - 1.0) > VOCAL_STRETCH_LIMIT:
+            fs, fe = 0.0, min(fe, one_bar)  # never let a stretched vocal be heard
         ya = a_seg[lane]
         w_a = np.clip(t / max(fs, one_bar), 0.0, 1.0)  # EQ fades in over the first bar(s)
         ya = _eq_morph(ya, sr, sa, w_a) * _col(ops.fade_curve(window_n, fs, fe, "out"), ya)

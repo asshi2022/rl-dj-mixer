@@ -8,10 +8,11 @@ from .experiments import save_experiment
 from .keys import camelot_distance, camelot_score, shift_camelot
 from .pitch import pitch_available
 from .recipe import KEY_SHIFTS, Recipe
-from .render import PairContext, RenderResult, render_window
+from .render import VOCAL_STRETCH_LIMIT, PairContext, RenderResult, render_window
 from .reward import evaluate
 
 TOP_KEEP = 3
+VOCAL_STRETCH_WEIGHT = 1.0
 
 
 @dataclass
@@ -39,7 +40,11 @@ def pair_prescore(ctx: PairContext, exit_idx: int, entry_idx: int) -> float:
     shifts = KEY_SHIFTS if pitch_available() else (0,)
     best_camelot = max(camelot_score(camelot_distance(a.camelot, shift_camelot(b.camelot, s)))
                        for s in shifts)
-    return float(ex.score + min(en.score, 1.0) + energy_match + best_camelot - vocal_clash)
+    score = ex.score + min(en.score, 1.0) + energy_match + best_camelot - vocal_clash
+    if ctx.beatmatched:  # a stretched A vocal is faded out early: prefer exits without one
+        score -= (VOCAL_STRETCH_WEIGHT * _mean(a.bar_vocal[i:i + 1])
+                  * min(1.0, abs(ctx.ratio - 1.0) / VOCAL_STRETCH_LIMIT))
+    return float(score)
 
 
 def search(ctx: PairContext, n_samples: int = 120, top_pairs: int = 4, seed: int = 0,

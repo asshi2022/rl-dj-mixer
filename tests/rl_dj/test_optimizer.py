@@ -21,11 +21,27 @@ def test_prescore_formula(ctx):
 def test_prescore_vocal_clash_and_energy(ctx):
     base = pair_prescore(ctx, 0, 0)
     i, j = ctx.a.exits[0].bar, ctx.b.entries[0].bar
+    ctx.beatmatched = False  # isolate the clash term from the stretch term
     ctx.a.bar_vocal[i:i + 4] = 1.0
     ctx.b.bar_vocal[j - 4:j] = 1.0
     assert pair_prescore(ctx, 0, 0) == pytest.approx(base - 1.0)
     ctx.b.bar_loudness_db[j - 4:j] += 6.0
     assert pair_prescore(ctx, 0, 0) == pytest.approx(base - 1.0 - 0.5)
+
+
+def test_prescore_penalises_stretched_vocal_exit(ctx):
+    from highlights_detector.rl_dj.render import VOCAL_STRETCH_LIMIT
+    i = ctx.a.exits[0].bar
+    ctx.beatmatched = True
+    ctx.ratio = 1.06
+    base = pair_prescore(ctx, 0, 0)
+    ctx.a.bar_vocal[i] = 0.5
+    assert pair_prescore(ctx, 0, 0) == pytest.approx(base - 0.5)  # full weight above limit
+    ctx.ratio = 1.0 + VOCAL_STRETCH_LIMIT / 2
+    assert pair_prescore(ctx, 0, 0) == pytest.approx(base - 0.25)  # scaled below it
+    ctx.ratio = 1.06
+    ctx.beatmatched = False
+    assert pair_prescore(ctx, 0, 0) == pytest.approx(base)  # no stretch, no term
 
 
 def test_prescore_clips_slices(ctx):
