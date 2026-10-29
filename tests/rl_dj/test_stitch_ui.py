@@ -12,10 +12,13 @@ from highlights_detector.rl_dj.stitch_ui import (
 
 
 def _res(**kw):
+    # grids: A has 10 bars after the exit; B has 38 bars (at its tempo) before the drop
     a = SimpleNamespace(bpm=120.0, tonic=0, mode="major", camelot="8B",
-                        exits=[SimpleNamespace(time=61.0, bar=30)])
+                        exits=[SimpleNamespace(time=61.0, bar=30)],
+                        downbeats=np.arange(40) * 2.0, n_bars=40)
     b = SimpleNamespace(bpm=122.0, tonic=7, mode="major", camelot="9B",
-                        entries=[SimpleNamespace(time=75.2, bar=36)])
+                        entries=[SimpleNamespace(time=75.2, bar=36)],
+                        downbeats=75.2 + (np.arange(60) - 36) * 240.0 / 122.0, n_bars=60)
     rec = Recipe.random(np.random.default_rng(0), 1, 1, allow_shift=False)
     d = dict(a=a, b=b, recipe=rec, length_bars=8, beatmatched=True, pitch_enabled=True,
              markers={"key_shift": 1}, top=[(1.5, rec, {"x": 1.0})], metrics={"x": 1.0})
@@ -65,7 +68,8 @@ def test_tables():
     assert list(df.columns) == ["Metric", "Value"] and len(df) == 2
     t = top_table(_res())
     assert t.iloc[0]["Exit A"] == "01:01" and t.iloc[0]["Drop B"] == "01:15"
-    assert t.iloc[0]["Bars"] == Recipe.random(np.random.default_rng(0), 1, 1).length_bars
+    # no preview L given: the effective L render_window would use, not the raw recipe L
+    assert t.iloc[0]["Bars"] == min(8, Recipe.random(np.random.default_rng(0), 1, 1).length_bars)
     assert t.iloc[0]["Reward"] == 1.5
     assert top_table(_res(), bars=[4]).iloc[0]["Bars"] == 4
 
@@ -133,3 +137,74 @@ def test_prune_cache(tmp_path):
     stitch_ui.prune_cache(keep=2, directory=tmp_path)
     left = sorted(f.name for f in tmp_path.iterdir())
     assert len(left) == 2 * stitch_ui.FILES_PER_RUN and "f19.wav" in left and "f0.wav" not in left
+
+
+def _grid_res():
+    """_res asking for L = 16 (A has only 10 bars after the exit)."""
+    from dataclasses import replace
+
+    res = _res()
+    rec = replace(res.recipe, length_bars=16, exit_choice=0, entry_choice=0)
+    res.recipe, res.top = rec, [(1.5, rec, {"x": 1.0})]
+    return res
+
+
+def test_top_table_bars_fall_back_to_effective_length():
+    res = _grid_res()
+    assert top_table(res).iloc[0]["Bars"] == 8  # 16 asked, A has 10 bars after the exit
+    assert top_table(res, bars=[None]).iloc[0]["Bars"] == 8
+    assert top_table(res, bars=[4]).iloc[0]["Bars"] == 4
+
+
+def test_zoom_plot_shows_effective_length_and_trims_lanes(monkeypatch, tmp_path):
+    from highlights_detector.rl_dj.render import RenderResult
+
+    wn, pn = 1000, 300
+    lanes = {k: np.ones(wn + pn, np.float32) for k in ("vocals", "drums", "bass", "other")}
+    win = RenderResult(mix=np.ones(wn + pn, np.float32), a_lanes=dict(lanes),
+                       b_lanes=dict(lanes), sr=8000, window_n=wn, post_n=pn, length_bars=8)
+    res = _grid_res()
+    res.window = win
+    seen = {}
+
+    def fake_build(self, result, recipe, target_bpm, output_file):
+        seen.update(result=result, recipe=recipe)
+        return output_file
+
+    monkeypatch.setattr(stitch_ui, "UI_CACHE", tmp_path)
+    monkeypatch.setattr(stitch_ui.TransitionWaveformBuilder, "build", fake_build)
+    stitch_ui._zoom_plot(res)
+    assert seen["recipe"].length_bars == 8
+    assert len(seen["result"].mix) == wn
+    for lane_set in (seen["result"].a_lanes, seen["result"].b_lanes):
+        assert all(len(y) == wn for y in lane_set.values())
+    assert len(win.mix) == wn + pn and len(win.a_lanes["vocals"]) == wn + pn  # not mutated
+
+
+def test_run_stitch_reports_done_only_after_previews(monkeypatch, tmp_path):
+    res = _run_setup(monkeypatch, tmp_path, n_top=3)
+    rendered = []
+
+    def fake_stitch(*a, progress=None, **k):
+        for f, t in ((0.0, "Separating/analysing A"), (0.5, "Searching"), (0.9, "Rendering"),
+                     (1.0, "Done")):
+            progress(f, t)
+        return res
+
+    def fake_render(rec, a, b, span="preview"):
+        rendered.append(len(calls))
+        return np.zeros((res.sr, 2), np.float32), {"length_bars": 4}
+
+    monkeypatch.setattr(stitch_ui, "stitch_tracks", fake_stitch)
+    monkeypatch.setattr(stitch_ui, "render_stitch", fake_render)
+    calls = []
+    stitch_ui.run_stitch("a.mp3", None, "b.mp3", None, 10,
+                         progress=lambda f, desc=None: calls.append((f, desc)))
+    fracs = [f for f, _ in calls]
+    assert calls[-1] == (1.0, "Done")
+    assert fracs == sorted(fracs)
+    assert max(fracs[:-1]) <= 0.99
+    assert all(d != "Done" for _, d in calls[:-1])
+    # every preview is rendered after the stitch progress reached 0.9 and before "Done"
+    assert len(rendered) == 3
+    assert all(calls[i - 1][0] >= 0.9 for i in rendered) and rendered[-1] < len(calls)

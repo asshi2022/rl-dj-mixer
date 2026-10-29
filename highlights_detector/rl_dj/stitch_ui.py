@@ -5,6 +5,7 @@ import copy
 import csv
 import time
 import traceback
+from dataclasses import replace
 from pathlib import Path
 
 import gradio as gr
@@ -12,6 +13,7 @@ import pandas as pd
 import soundfile as sf
 
 from .keys import camelot_distance, shift_camelot
+from .render import window_length
 from .stitch import render_stitch, stitch_tracks
 from .track_analysis import CACHE_ROOT
 from .transition_waveform import StitchOverviewBuilder, TransitionWaveformBuilder, _mmss
@@ -21,6 +23,8 @@ DEFAULT_DIRS = (".", "library", "data/fma/tracks")
 FMA_MANIFEST = "data/fma/manifest.csv"
 UI_CACHE = CACHE_ROOT / "ui"
 N_PREVIEWS = 3
+STITCH_PROGRESS = 0.9  # stitch_tracks' 0..1 maps to 0..0.9; previews fill 0.9..0.99
+PREVIEW_PROGRESS = 0.99
 FILES_PER_RUN = 6
 KEEP_RUNS = 10  # cache/ui keeps the files of the newest runs only
 PITCH_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
@@ -93,13 +97,16 @@ def metrics_table(metrics: dict) -> pd.DataFrame:
 
 
 def top_table(result, bars=None) -> pd.DataFrame:
+    """``bars``: effective L of each rendered preview (None where it failed); missing values
+    are the L that render_window uses for that recipe, never the raw recipe L."""
     rows = []
     for i, (reward, rec, _m) in enumerate(result.top[:N_PREVIEWS], start=1):
+        known = bars[i - 1] if bars and i <= len(bars) else None
         rows.append({
             "Rank": i,
             "Exit A": _mmss(result.a.exits[rec.exit_choice].time),
             "Drop B": _mmss(result.b.entries[rec.entry_choice].time),
-            "Bars": bars[i - 1] if bars and bars[i - 1] else rec.length_bars,
+            "Bars": known if known else window_length(rec, result.a, result.b),
             "Reward": round(float(reward), 3),
         })
     return pd.DataFrame(rows, columns=["Rank", "Exit A", "Drop B", "Bars", "Reward"])
@@ -126,10 +133,15 @@ def _write_wav(audio, sr: int, stem: str) -> str:
 
 
 def _zoom_plot(result) -> str:
+    """The search-rate window only (no post-roll), titled with the effective L."""
     win = copy.copy(result.window)
-    win.mix = win.mix[: win.window_n]
+    wn = win.window_n
+    win.mix = win.mix[:wn]
+    win.a_lanes = {k: y[:wn] for k, y in win.a_lanes.items()}
+    win.b_lanes = {k: y[:wn] for k, y in win.b_lanes.items()}
+    recipe = replace(result.recipe, length_bars=win.length_bars)
     out = str(UI_CACHE / f"zoom_{time.time_ns()}.png")
-    return TransitionWaveformBuilder().build(win, result.recipe, result.b.bpm, out)
+    return TransitionWaveformBuilder().build(win, recipe, result.b.bpm, out)
 
 
 def run_stitch(dd_a, up_a, dd_b, up_b, n_samples, progress=gr.Progress()):
@@ -137,14 +149,17 @@ def run_stitch(dd_a, up_a, dd_b, up_b, n_samples, progress=gr.Progress()):
     try:
         UI_CACHE.mkdir(parents=True, exist_ok=True)
         prune_cache()
-        res = stitch_tracks(path_a, path_b, n_samples=int(n_samples),
-                            progress=lambda f, t: progress(f, desc=t))
+        def stitch_progress(f, t):  # "Done" only once the previews/plots exist too
+            progress(STITCH_PROGRESS * f, desc=t if f < 1.0 else "Rendering previews")
+
+        res = stitch_tracks(path_a, path_b, n_samples=int(n_samples), progress=stitch_progress)
         full = _write_wav(res.audio, res.sr, "stitch")
         overview = StitchOverviewBuilder().build(
             res, str(UI_CACHE / f"overview_{time.time_ns()}.png"))
         zoom = _zoom_plot(res)
         previews, bars = [], []
-        for _reward, rec, _m in res.top[:N_PREVIEWS]:
+        top = res.top[:N_PREVIEWS]
+        for k, (_reward, rec, _m) in enumerate(top, start=1):
             try:  # one bad preview must not discard the full stitch
                 audio, mk = render_stitch(rec, res.a, res.b, span="preview")
                 previews.append(_write_wav(audio, res.sr, "preview"))
@@ -153,8 +168,11 @@ def run_stitch(dd_a, up_a, dd_b, up_b, n_samples, progress=gr.Progress()):
                 traceback.print_exc()
                 previews.append(None)
                 bars.append(None)
+            frac = STITCH_PROGRESS + (PREVIEW_PROGRESS - STITCH_PROGRESS) * k / len(top)
+            progress(frac, desc="Rendering previews")
         previews += [None] * (N_PREVIEWS - len(previews))
         recipe = {**res.recipe.to_dict(), "effective_length_bars": res.length_bars}
+        progress(1.0, desc="Done")
         return [full, overview, info_pills(res), zoom, top_table(res, bars), *previews,
                 metrics_table(res.metrics), recipe]
     except gr.Error:
