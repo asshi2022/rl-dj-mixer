@@ -53,8 +53,13 @@ def _run_cli(y: np.ndarray, sr: int, args: list[str]) -> np.ndarray:
         peak = float(np.max(np.abs(y))) if y.size else 0.0
         g = RB_HEADROOM / peak if peak > RB_HEADROOM else 1.0
         sf.write(in_path, y * np.float32(g), sr, subtype="FLOAT")
-        subprocess.run([exe, "-3", "--ignore-clipping", *args, in_path, out_path],
-                       check=True, capture_output=True)
+        try:
+            subprocess.run([exe, "-3", "--ignore-clipping", *args, in_path, out_path],
+                           check=True, capture_output=True)
+        except subprocess.CalledProcessError as e:
+            err = (e.stderr or b"").decode("utf-8", "replace").strip()
+            raise RuntimeError(f"rubberband {' '.join(args)} failed "
+                               f"(exit {e.returncode}): {err or 'no stderr'}") from e
         out, _ = sf.read(out_path, dtype="float32", always_2d=y.ndim == 2)
         return out / np.float32(g) if g != 1.0 else out
     finally:

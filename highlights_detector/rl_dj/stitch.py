@@ -38,6 +38,8 @@ LIMIT_LOOKAHEAD_S = 0.005  # gain reduction ramps down over this before a peak (
 LIMIT_RELEASE_S = 0.080  # one-pole release time constant
 LIMIT_BLOCK_S = 0.001  # release envelope is computed on ~1 ms blocks
 LIMIT_ACTIVE_DB = 0.01  # "active" in the stats = more than this much gain reduction
+LIMIT_UNITY = 1.0 - 1e-6  # float32 round-off: gains above this are exactly 1
+LIMIT_CHUNK = 1 << 20  # release-curve interpolation chunk (samples)
 SHIFT_PAD_BARS = 1  # B's tail is pitch-shifted from 1 bar before the drop (rubberband onset)
 SPANS = ("full", "preview")
 LEVEL_MATCH_RANGE = (0.7, 1.4)  # stems -> original gain per side, clipped
@@ -111,8 +113,11 @@ def limit_peaks(audio: np.ndarray, sr: int) -> tuple[np.ndarray, dict]:
     ramp that reaches the needed gain exactly by the peak), and released with a one-pole
     LIMIT_RELEASE_S envelope on ~1 ms blocks. The final gain is the minimum of the attack
     and release curves, so no sample exceeds the ceiling.
+
+    All full-length arrays are float32 (a full stitch is ~10 M frames: float64 transients
+    added up to ~1 GB); only the ~1 ms block envelope is float64.
     """
-    from scipy.ndimage import minimum_filter1d
+    from scipy.ndimage import minimum_filter1d, uniform_filter1d
 
     audio = np.asarray(audio, dtype=np.float32)
     level = np.max(np.abs(audio), axis=1) if audio.ndim == 2 else np.abs(audio)
@@ -123,32 +128,38 @@ def limit_peaks(audio: np.ndarray, sr: int) -> tuple[np.ndarray, dict]:
     if n == 0 or stats["raw_peak"] <= LIMIT_CEILING:
         return audio, stats
 
-    g_req = np.minimum(1.0, LIMIT_CEILING / np.maximum(level.astype(np.float64), 1e-12))
+    g_req = np.minimum(np.float32(1.0), np.float32(LIMIT_CEILING)
+                       / np.maximum(level, np.float32(1e-12)))
+    del level
     look = max(2, 2 * (int(round(LIMIT_LOOKAHEAD_S * sr)) // 2))  # even
     h = look // 2
-    # g_min[i] = min(g_req[i : i + look + 1]): a centred filter of the array padded with
-    # (h) ones at the end, read h samples later
-    g_min = minimum_filter1d(np.concatenate([g_req, np.ones(h)]), size=look + 1,
-                             mode="constant", cval=1.0)[h:h + n]
-    # attack: trailing mean over [i - look, i] -- every term is <= g_req[i], so is the mean
-    cs = np.concatenate([[0.0], np.cumsum(np.concatenate([np.ones(look), g_min]))])
-    g_att = (cs[look + 1:] - cs[:-look - 1]) / (look + 1)
-    g_att[g_att > 1.0 - 1e-9] = 1.0  # cumsum round-off where nothing is reduced
+    # g_min[i] = min(g_req[i : i + look + 1]): the centred filter shifted h samples left
+    # (origin=-h); past the end the padding is 1
+    g_min = minimum_filter1d(g_req, size=look + 1, mode="constant", cval=1.0, origin=-h)
+    del g_req
+    # attack: trailing mean over [i - look, i] (origin=+h; 1 before the start) -- every
+    # term is <= g_req[i], so is the mean; scipy accumulates in float64 internally
+    g = uniform_filter1d(g_min, size=look + 1, mode="constant", cval=1.0, origin=h)
+    del g_min
+    g[g > LIMIT_UNITY] = 1.0  # round-off where nothing is reduced
 
     # release on ~1 ms blocks: reduction r = 1 - g, held and decayed with a one-pole
     blk = max(1, int(round(LIMIT_BLOCK_S * sr)))
     n_blk = -(-n // blk)
-    padded = np.concatenate([g_att, np.ones(n_blk * blk - n)])
-    r_blk = 1.0 - padded.reshape(n_blk, blk).min(axis=1)
+    padded = np.concatenate([g, np.ones(n_blk * blk - n, np.float32)])
+    r_blk = 1.0 - padded.reshape(n_blk, blk).min(axis=1).astype(np.float64)
+    del padded
     r_rel = _release(r_blk, float(np.exp(-blk / (LIMIT_RELEASE_S * sr))))
     centres = (np.arange(n_blk) + 0.5) * blk
-    g_rel = 1.0 - np.interp(np.arange(n), centres, r_rel)
-    g = np.minimum(g_att, g_rel)
-    g[g > 1.0 - 1e-9] = 1.0
+    for s0 in range(0, n, LIMIT_CHUNK):  # g = min(attack, release), chunk by chunk
+        s1 = min(n, s0 + LIMIT_CHUNK)
+        g_rel = (1.0 - np.interp(np.arange(s0, s1), centres, r_rel)).astype(np.float32)
+        np.minimum(g[s0:s1], g_rel, out=g[s0:s1])
+    g[g > LIMIT_UNITY] = 1.0
 
-    out = (audio * (g[:, None] if audio.ndim == 2 else g)).astype(np.float32)
+    out = audio * (g[:, None] if audio.ndim == 2 else g)
     np.clip(out, -_CEIL_F32, _CEIL_F32, out=out)  # float32 rounding of the last ulp only
-    stats["limit_max_db"] = float(20.0 * np.log10(g.min()))
+    stats["limit_max_db"] = float(20.0 * np.log10(float(g.min())))
     audible = g < 10.0 ** (-LIMIT_ACTIVE_DB / 20.0)  # the exponential tail never ends
     stats["limit_active_ms"] = float(np.count_nonzero(audible) / sr * 1000.0)
     return out, stats
@@ -228,8 +239,12 @@ def render_stitch(recipe: Recipe, a: TrackAnalysis, b: TrackAnalysis, span: str 
 
 
 def stitch_tracks(path_a: str, path_b: str, n_samples: int = 120, seed: int = 0,
-                  progress=None) -> StitchResult:
-    """Analyse both tracks, search the transition at SEARCH_SR, render the winner."""
+                  progress=None, span: str = "full") -> StitchResult:
+    """Analyse both tracks, search the transition at SEARCH_SR, render the winner.
+
+    ``span="preview"`` renders only the preview span (``render_stitch``) instead of the
+    whole track; the result's audio and output-relative markers are then the preview's.
+    """
     report = progress if progress is not None else (lambda f, t: None)
     report(0.0, "Separating/analysing A")
     a = analyze_track(path_a)
@@ -240,7 +255,7 @@ def stitch_tracks(path_a: str, path_b: str, n_samples: int = 120, seed: int = 0,
     best = search(ctx, n_samples=n_samples, seed=seed,
                   progress=lambda f, t: report(0.5 + 0.4 * f, f"Searching: {t}"))
     report(0.9, "Rendering")
-    audio, m = render_stitch(best.recipe, a, b)
+    audio, m = render_stitch(best.recipe, a, b, span=span)
     report(1.0, "Done")
     return StitchResult(
         audio=audio, sr=FINAL_SR, a_exit_s=m["a_exit_s"], b_landing_s=m["b_landing_s"],

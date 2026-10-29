@@ -5,6 +5,8 @@
 
 Writes per pair ``NN_<A>__<B>.mp3`` (full) and ``NN_<A>__<B>_preview.mp3``, plus
 ``summary.csv`` and ``summary.md``. A failing pair is recorded and the batch continues.
+``--previews-only`` renders and writes only the preview (``out_start`` is then the
+transition start in the preview file).
 """
 from __future__ import annotations
 
@@ -84,12 +86,15 @@ def run_pair(idx, a, b, stitch_fn, manifest, n_samples, seed, out_dir, previews_
            "error": ""}
     t0 = time.perf_counter()
     try:
-        res = stitch_fn(str(a), str(b), n_samples=n_samples, seed=seed)
         base = f"{idx:02d}_{Path(a).stem}__{Path(b).stem}"
-        if not previews_only:
+        if previews_only:  # the search's winner is rendered once, as the preview span
+            res = stitch_fn(str(a), str(b), n_samples=n_samples, seed=seed, span="preview")
+            write_fn(Path(out_dir) / f"{base}_preview.mp3", res.audio, res.sr)
+        else:
+            res = stitch_fn(str(a), str(b), n_samples=n_samples, seed=seed)
             write_fn(Path(out_dir) / f"{base}.mp3", res.audio, res.sr)
-        prev, _ = render_fn(res.recipe, res.a, res.b, span="preview")
-        write_fn(Path(out_dir) / f"{base}_preview.mp3", prev, res.sr)
+            prev, _ = render_fn(res.recipe, res.a, res.b, span="preview")
+            write_fn(Path(out_dir) / f"{base}_preview.mp3", prev, res.sr)
         row.update(bpm_a=f"{res.a.bpm:.2f}", bpm_b=f"{res.b.bpm:.2f}",
                    camelot_a=res.a.camelot, camelot_b=res.b.camelot,
                    grid_a=res.a.grid_backend, grid_b=res.b.grid_backend,

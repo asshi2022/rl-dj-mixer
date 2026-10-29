@@ -41,7 +41,8 @@ class Cue:
     time: float  # seconds, on a downbeat
     bar: int  # index into downbeats
     score: float
-    source: str  # entries: "vocal" | "drop" | "vocal+drop" | "fallback"; exits: "phrase" | "fallback"
+    # entries: "vocal" | "drop" | "vocal+drop" | "fallback"; exits: "phrase" | "zone" | "fallback"
+    source: str
 
 
 @dataclass(eq=False)
@@ -259,7 +260,10 @@ def _entries(vocal, drop, loud_db, downbeats, duration, raw_drop) -> list[Cue]:
     return cues
 
 
-def _exits(phrase_bars, downbeats, duration, bar_vocal, main_bar) -> list[Cue]:
+def _exits(phrase_bars, downbeats, duration, bar_vocal) -> list[Cue]:
+    """Phrase bars in A's exit zone, prescored by lateness and by not cutting a vocal.
+    (No "after the main highlight" term: the main highlight is the top entry cue, which
+    lies in the first 20-40 % of the track, so every exit-zone bar is already after it.)"""
     n = len(downbeats)
     limit = exit_limit_s(duration) - 1e-9
 
@@ -272,17 +276,13 @@ def _exits(phrase_bars, downbeats, duration, bar_vocal, main_bar) -> list[Cue]:
         if not ok(b):
             continue
         t = float(downbeats[b])
-        prescore = (
-            0.4 * (t / duration)
-            + 0.3 * float(b >= main_bar + PHRASE_BARS)
-            + 0.3 * (1.0 - min(bar_vocal[b - 1], bar_vocal[b]))
-        )
+        prescore = 0.55 * (t / duration) + 0.45 * (1.0 - min(bar_vocal[b - 1], bar_vocal[b]))
         cues.append(Cue(t, b, float(prescore), "phrase"))
     if not cues:  # no phrase bar in the zone: any downbeat bar there, quietest vocals first
         for b in range(n):
             if ok(b):
                 score = 1.0 - min(bar_vocal[b - 1], bar_vocal[b])
-                cues.append(Cue(float(downbeats[b]), b, float(score), "phrase"))
+                cues.append(Cue(float(downbeats[b]), b, float(score), "zone"))
     if not cues:  # nothing fits at all, keep one exit anyway
         b = max(LEAD_IN_BARS, n - PHRASE_BARS)
         return [Cue(float(downbeats[b]), b, 0.0, "fallback")]
@@ -402,7 +402,7 @@ def analyze_track(
     entries = _entries(vocal, drop, bar_loudness_db, downbeats, duration, raw_drop)
     main_bar = entries[0].bar
     phrase_bars = np.arange(main_bar % PHRASE_BARS, len(downbeats), PHRASE_BARS, dtype=int)
-    exits = _exits(phrase_bars, downbeats, duration, bar_vocal, main_bar)
+    exits = _exits(phrase_bars, downbeats, duration, bar_vocal)
 
     analysis = TrackAnalysis(
         path=path,

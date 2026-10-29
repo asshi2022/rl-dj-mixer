@@ -70,3 +70,23 @@ def test_summary_flags_beatmatched_rows_with_poor_alignment(tmp_path):
     line = {i: next(l for l in md if l.startswith(f"| 0{i} ")) for i in (1, 2, 3)}
     assert "CHECK GRID" in line[1]
     assert "CHECK GRID" not in line[2] and "CHECK GRID" not in line[3]
+
+
+def test_previews_only_skips_the_full_render(tmp_path):
+    seen, rendered, written = [], [], []
+
+    def stitch(a, b, n_samples, seed, span="full"):
+        seen.append(span)
+        return SimpleNamespace(
+            audio=0, sr=44100, recipe=SimpleNamespace(key_shift=0),
+            a=SimpleNamespace(bpm=120.0, camelot="8A", grid_backend="x"),
+            b=SimpleNamespace(bpm=121.0, camelot="9A", grid_backend="y"),
+            beatmatched=True, length_bars=8, a_exit_s=65.0, b_landing_s=10.0,
+            out_start_s=20.0, metrics={"final_reward": 1.5})
+
+    row = bs.run_pair(1, "a.mp3", "b.mp3", stitch, {}, 5, 0, tmp_path, True,
+                      render_fn=lambda *a, **k: rendered.append(1) or (0, {}),
+                      write_fn=lambda p, au, sr: written.append(p.name))
+    assert row["error"] == ""
+    assert seen == ["preview"] and rendered == []
+    assert written == ["01_a__b_preview.mp3"]

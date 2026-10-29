@@ -72,3 +72,17 @@ def test_hot_input_keeps_its_level(op):
     hot = run(1.5 * x)
     assert np.max(np.abs(hot)) > 1.2  # not clamped at 1.0
     assert abs((_rms_db(hot[mid]) - _rms_db(1.5 * x[mid])) - quiet) < 0.1
+
+
+def test_rubberband_failure_reports_stderr(monkeypatch):
+    import subprocess
+
+    from highlights_detector.rl_dj import pitch as pitch_mod
+
+    def failing_run(cmd, **kw):
+        raise subprocess.CalledProcessError(2, cmd, output=b"", stderr=b"bad option -Z")
+
+    monkeypatch.setattr(pitch_mod, "find_rubberband", lambda: "rubberband")
+    monkeypatch.setattr(pitch_mod.subprocess, "run", failing_run)
+    with pytest.raises(RuntimeError, match="bad option -Z"):
+        pitch_mod.pitch_shift(np.zeros(1000, np.float32), 22050, 1)

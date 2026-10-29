@@ -459,3 +459,36 @@ def test_cli_default_output_ignores_cwd(track_factory, monkeypatch, tmp_path):
     stitch_mod.main([a.path, b.path, "-n", "1"])
     assert (out_dir / "a__b.wav").is_file()
     assert not (elsewhere / "cache").exists()
+
+
+def test_limiter_works_in_float32_memory():
+    """No float64 full-length transients: peak extra memory stays a few times the input
+    (it was ~10x, i.e. ~1 GB for a full-length stereo stitch)."""
+    import tracemalloc
+
+    rng = np.random.default_rng(0)
+    y = (0.5 * rng.standard_normal((20 * FINAL_SR, 2))).astype(np.float32)
+    y[::5000] = 1.5  # overs all along: the limiter is active everywhere
+    stitch_mod.limit_peaks(y[:FINAL_SR], FINAL_SR)  # warm up imports
+    tracemalloc.start()
+    try:
+        out, _ = stitch_mod.limit_peaks(y, FINAL_SR)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert out.dtype == np.float32
+    assert float(np.max(np.abs(out))) <= stitch_mod.LIMIT_CEILING
+    assert peak < 5 * y.nbytes, peak / y.nbytes
+
+
+def test_stitch_tracks_preview_span_skips_full_render(track_factory, monkeypatch):
+    a, b = _pair(track_factory)
+    by_path = {a.path: a, b.path: b}
+    monkeypatch.setattr(stitch_mod, "analyze_track", lambda path, **kw: by_path[path])
+    spans = []
+    orig = stitch_mod.render_stitch
+    monkeypatch.setattr(stitch_mod, "render_stitch",
+                        lambda *args, **kw: (spans.append(kw.get("span")), orig(*args, **kw))[1])
+    res = stitch_mod.stitch_tracks(a.path, b.path, n_samples=2, seed=0, span="preview")
+    assert spans == ["preview"]
+    assert res.markers["span"] == "preview"

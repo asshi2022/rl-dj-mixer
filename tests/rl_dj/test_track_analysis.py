@@ -178,6 +178,7 @@ def test_exit_fallback_when_no_phrase_in_zone(tmp_path):
     assert t.main_highlight_bar == 5
     assert {e.bar for e in t.exits} == {9, 10}
     for e in t.exits:
+        assert e.source == "zone"
         assert e.time >= exit_limit_s(t.duration)
         assert e.time == pytest.approx(t.downbeats[e.bar])
 
@@ -329,7 +330,7 @@ def test_entry_fallback_empty_zone_uses_lead_in():
 def test_exit_last_resort_fallback():
     # 9 bars of 2 s = 18 s (short: zone >= 10.8 s = bar 6 > n-4); bars after the zone need 4 tail bars -> none fit
     downbeats = np.arange(9) * 2.0
-    cues = _exits(np.array([5]), downbeats, 18.0, np.zeros(9), 5)
+    cues = _exits(np.array([5]), downbeats, 18.0, np.zeros(9))
     assert [(c.bar, c.source, c.score) for c in cues] == [(4, "fallback", 0.0)]
 
 
@@ -400,3 +401,19 @@ def test_default_cache_dirs_are_under_the_project_root():
     assert stitch_ui.UI_CACHE == root / "cache" / "ui"
     assert stitch.DEFAULT_OUT_DIR == root / "cache" / "stitch"
     assert track_analysis.PROJECT_ROOT == root
+
+
+def test_exit_prescore_formula():
+    downbeats = np.arange(20) * 2.0  # 40 s (short): zone starts at 24 s
+    bar_vocal = np.zeros(20)
+    bar_vocal[15], bar_vocal[16] = 0.2, 0.6
+    cues = _exits(np.array([16]), downbeats, 40.0, bar_vocal)
+    assert [(c.bar, c.source) for c in cues] == [(16, "phrase")]
+    assert cues[0].score == pytest.approx(0.55 * 32.0 / 40.0 + 0.45 * (1.0 - 0.2))
+
+
+def test_zone_fallback_exits_are_labelled_zone():
+    downbeats = np.arange(20) * 2.0
+    cues = _exits(np.array([3]), downbeats, 40.0, np.zeros(20))  # no phrase bar in the zone
+    assert cues and {c.source for c in cues} == {"zone"}
+    assert {c.bar for c in cues} == set(range(12, 17))
