@@ -27,7 +27,9 @@ from .optimizer import search
 from .pitch import pitch_available, pitch_shift
 from .recipe import Recipe
 from .render import PairContext, RenderResult, bar_seconds, render_window, source_length
-from .track_analysis import SEARCH_SR, TrackAnalysis, analyze_track, load_lanes, load_mix
+from .track_analysis import (
+    CACHE_ROOT, SEARCH_SR, TrackAnalysis, analyze_track, load_lanes, load_mix,
+)
 
 FINAL_SR = 44100
 SEAM_S = 0.020  # crossfade length at both joins
@@ -39,6 +41,7 @@ LIMIT_ACTIVE_DB = 0.01  # "active" in the stats = more than this much gain reduc
 SHIFT_PAD_BARS = 1  # B's tail is pitch-shifted from 1 bar before the drop (rubberband onset)
 SPANS = ("full", "preview")
 LEVEL_MATCH_RANGE = (0.7, 1.4)  # stems -> original gain per side, clipped
+DEFAULT_OUT_DIR = CACHE_ROOT / "stitch"  # CLI default output dir (not CWD-relative)
 _CEIL_F32 = np.nextafter(np.float32(LIMIT_CEILING), np.float32(0.0))  # largest f32 <= ceiling
 
 
@@ -291,7 +294,7 @@ def main(argv=None) -> StitchResult:
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args(argv)
     out = Path(args.out) if args.out else (
-        Path("cache") / "stitch" / f"{Path(args.a).stem}__{Path(args.b).stem}.wav")
+        DEFAULT_OUT_DIR / f"{Path(args.a).stem}__{Path(args.b).stem}.wav")
     _check_output(p, out)
 
     t0 = time.perf_counter()

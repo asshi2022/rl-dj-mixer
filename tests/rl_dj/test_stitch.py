@@ -447,3 +447,15 @@ def test_cli_rejects_unwritable_dir_before_analysis(track_factory, monkeypatch, 
     with pytest.raises(SystemExit):
         stitch_mod.main([a.path, b.path, "-o", str(blocker / "out.wav"), "-n", "1"])
     assert calls == []
+
+
+def test_cli_default_output_ignores_cwd(track_factory, monkeypatch, tmp_path):
+    a, b, _ = _cli_pair(track_factory, monkeypatch)
+    out_dir = tmp_path / "project_cache" / "stitch"
+    monkeypatch.setattr(stitch_mod, "DEFAULT_OUT_DIR", out_dir)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    stitch_mod.main([a.path, b.path, "-n", "1"])
+    assert (out_dir / "a__b.wav").is_file()
+    assert not (elsewhere / "cache").exists()

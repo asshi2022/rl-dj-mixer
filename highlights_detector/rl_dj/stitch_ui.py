@@ -13,12 +13,13 @@ import soundfile as sf
 
 from .keys import camelot_distance, shift_camelot
 from .stitch import render_stitch, stitch_tracks
+from .track_analysis import CACHE_ROOT
 from .transition_waveform import StitchOverviewBuilder, TransitionWaveformBuilder, _mmss
 
 AUDIO_EXT = {".mp3", ".wav", ".flac", ".ogg", ".m4a"}
 DEFAULT_DIRS = (".", "library", "data/fma/tracks")
 FMA_MANIFEST = "data/fma/manifest.csv"
-UI_CACHE = Path("cache") / "ui"
+UI_CACHE = CACHE_ROOT / "ui"
 N_PREVIEWS = 3
 FILES_PER_RUN = 6
 KEEP_RUNS = 10  # cache/ui keeps the files of the newest runs only

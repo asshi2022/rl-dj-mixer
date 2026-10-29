@@ -15,6 +15,8 @@ from .keys import camelot, detect_key
 from .recipe import LANES, MAX_ENTRIES, MAX_EXITS
 
 ANALYSIS_VERSION = "4"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+CACHE_ROOT = PROJECT_ROOT / "cache"  # cache dirs never depend on the working directory
 SEARCH_SR = 22050
 PHRASE_BARS = 8
 LEAD_IN_BARS = 4  # an entry needs at least this many bars of B before it
@@ -345,21 +347,29 @@ def analyze_track(
     separator=None,
     grid_fn=detect_grid,
     vocal_fn=None,
-    cache_dir: str | None = "cache/analysis",
+    cache_dir: str | None = str(CACHE_ROOT / "analysis"),
 ) -> TrackAnalysis:
     import librosa
 
     path = str(Path(path).resolve())
+
+    def _separator():
+        if separator is not None:
+            return separator
+        from highlights_detector.separator import DemucsSeparator
+
+        return DemucsSeparator()
+
     cache_file = _cache_file(path, cache_dir) if cache_dir is not None else None
     if cache_file is not None and cache_file.exists():
         cached = _read_cache(cache_file)
         if cached is not None:
+            if not all((Path(cached.stem_dir) / f"{lane}.wav").exists() for lane in LANES):
+                # stems deleted since: re-separate, the analysis itself is still valid
+                cached.stem_dir = str(_separator().stem_dir(path))
             return cached
 
-    if separator is None:
-        from highlights_detector.separator import DemucsSeparator
-
-        separator = DemucsSeparator()
+    separator = _separator()
     vocal_fn = vocal_fn or _default_vocal_fn
 
     stem_dir = Path(separator.stem_dir(path))

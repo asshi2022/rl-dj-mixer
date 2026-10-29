@@ -359,3 +359,44 @@ def test_downbeats_kept_when_too_few_beats():
     # no tracker downbeats at all: phase 0
     beats = np.arange(16) * 0.5
     np.testing.assert_array_equal(regularise_downbeats(beats, np.array([])), beats[0::4])
+
+
+def test_cache_hit_reseparates_missing_stem(tmp_path):
+    """A cached analysis whose stems were deleted re-runs the separator (keeps the analysis)."""
+    path, sep = _make_track(tmp_path, jump_bar=16)
+    first = _analyze(tmp_path, path, sep)
+    drums = Path(first.stem_dir) / "drums.wav"
+    saved = drums.read_bytes()
+    drums.unlink()
+
+    class Restoring(FakeSeparator):
+        def stem_dir(self, song_file):
+            drums.write_bytes(saved)  # what Demucs would do
+            return super().stem_dir(song_file)
+
+    sep2 = Restoring(first.stem_dir)
+    second = _analyze(tmp_path, path, sep2, grid_fn=_raising_grid_fn)
+    assert sep2.calls == 1
+    assert drums.exists()
+    assert second == first
+
+
+def test_cache_hit_with_stems_skips_separator(tmp_path):
+    path, sep = _make_track(tmp_path, jump_bar=16)
+    _analyze(tmp_path, path, sep)
+    sep2 = FakeSeparator(sep.dir)
+    _analyze(tmp_path, path, sep2, grid_fn=_raising_grid_fn)
+    assert sep2.calls == 0
+
+
+def test_default_cache_dirs_are_under_the_project_root():
+    import inspect
+
+    from highlights_detector.rl_dj import stitch, stitch_ui, track_analysis
+
+    root = Path(__file__).resolve().parents[2]
+    default = inspect.signature(analyze_track).parameters["cache_dir"].default
+    assert Path(default) == root / "cache" / "analysis"
+    assert stitch_ui.UI_CACHE == root / "cache" / "ui"
+    assert stitch.DEFAULT_OUT_DIR == root / "cache" / "stitch"
+    assert track_analysis.PROJECT_ROOT == root
