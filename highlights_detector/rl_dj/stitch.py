@@ -26,7 +26,7 @@ import numpy as np
 from .optimizer import search
 from .pitch import pitch_available, pitch_shift
 from .recipe import Recipe
-from .render import PairContext, RenderResult, _median_bar_s, render_window
+from .render import PairContext, RenderResult, bar_seconds, render_window, source_length
 from .track_analysis import SEARCH_SR, TrackAnalysis, analyze_track, load_lanes, load_mix
 
 FINAL_SR = 44100
@@ -159,14 +159,14 @@ def _assemble(res: RenderResult, ctx: PairContext, key_shift: int, span: str,
     b_land_n = int(round(res.b_landing_s * sr))
     len_b = int(round(b.duration * sr))
     if span == "preview":  # context in each track's own bars
-        a_from = max(0, a_exit_n - int(round(context_bars * _median_bar_s(a) * sr)))
+        a_from = max(0, a_exit_n - int(round(context_bars * bar_seconds(a) * sr)))
         b_to = max(b_land_n, min(len_b, b_land_n + int(round(context_bars * res.bar_n))))
     else:
         a_from, b_to = 0, len_b
     xf = int(round(SEAM_S * sr))
 
-    # A's window source span in A: L/m of A's bars, stretched by 1/ctx.ratio onto the window
-    src_n = max(1, int(round(wn * ctx.ratio)) if res.beatmatched else wn)
+    # A's window source span in A (the window's bars at A's tempo), as render_window used it
+    src_n = source_length(ctx, wn) if res.beatmatched else wn
     # A's original up to the exit, plus what plays under the first seam / sets the level
     xa = min(xf, wn)
     a_n = max(xa, src_n)

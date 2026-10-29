@@ -61,7 +61,19 @@ def load_manifest(tracks_dir) -> dict:
 FIXED_COLS = ["pair", "a_path", "b_path", "a_name", "b_name", "bpm_a", "bpm_b",
               "camelot_a", "camelot_b", "grid_a", "grid_b", "beatmatched", "length_bars",
               "key_shift", "a_exit", "b_landing", "out_start"]
-TAIL_COLS = ["elapsed_s", "error"]
+TAIL_COLS = ["flag", "elapsed_s", "error"]
+GRID_CHECK_ALIGNMENT = 0.5  # beat-matched but A's hits miss B's downbeats: suspect the grid
+GRID_FLAG = "CHECK GRID"
+
+
+def grid_flag(row: dict) -> str:
+    """Tripwire: a beat-matched pair whose beat_alignment is poor probably has a bad grid."""
+    if str(row.get("beatmatched")) != "True":
+        return ""
+    try:
+        return GRID_FLAG if float(row.get("beat_alignment", "")) < GRID_CHECK_ALIGNMENT else ""
+    except (TypeError, ValueError):
+        return ""
 
 
 def run_pair(idx, a, b, stitch_fn, manifest, n_samples, seed, out_dir, previews_only,
@@ -97,6 +109,7 @@ def run_pair(idx, a, b, stitch_fn, manifest, n_samples, seed, out_dir, previews_
 
 def write_summary(rows: list[dict], out_dir) -> None:
     out_dir = Path(out_dir)
+    rows = [{**r, "flag": grid_flag(r)} for r in rows]
     metric_cols = sorted({k for r in rows for k in r} - set(FIXED_COLS) - set(TAIL_COLS))
     cols = FIXED_COLS + metric_cols + TAIL_COLS
     with open(out_dir / "summary.csv", "w", newline="", encoding="utf-8") as f:
@@ -104,18 +117,21 @@ def write_summary(rows: list[dict], out_dir) -> None:
         w.writeheader()
         w.writerows(rows)
     lines = ["# Batch stitch summary", "",
-             "Listening: jump to `out_start` in each full file, or play the `_preview` file.", "",
-             "| pair | A -> B | bpm | keys | beatmatched | L | shift | final_reward | out_start |",
-             "|---|---|---|---|---|---|---|---|---|"]
+             "Listening: jump to `out_start` in each full file, or play the `_preview` file.",
+             f"`{GRID_FLAG}`: beat-matched but beat_alignment < {GRID_CHECK_ALIGNMENT} "
+             "(suspect beat grid).", "",
+             "| pair | A -> B | bpm | keys | beatmatched | L | shift | final_reward | out_start "
+             "| flag |",
+             "|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         name = f"{Path(r['a_path']).stem} -> {Path(r['b_path']).stem}"
         if r.get("error"):
-            lines.append(f"| {r['pair']:02d} | {name} | FAILED: {r['error']} | | | | | | |")
+            lines.append(f"| {r['pair']:02d} | {name} | FAILED: {r['error']} | | | | | | | |")
             continue
         lines.append(f"| {r['pair']:02d} | {name} | {r['bpm_a']} / {r['bpm_b']} | "
                      f"{r['camelot_a']} / {r['camelot_b']} | {r['beatmatched']} | "
                      f"{r['length_bars']} | {r['key_shift']} | {r.get('final_reward', '')} | "
-                     f"{r['out_start']} |")
+                     f"{r['out_start']} | {r['flag']} |")
     (out_dir / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

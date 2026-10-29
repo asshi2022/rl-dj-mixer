@@ -48,3 +48,25 @@ def test_failing_pair_recorded_and_batch_continues(tmp_path):
         got = list(csv.DictReader(f))
     assert len(got) == 2 and got[1]["final_reward"] == "1.5000" and got[1]["a_exit"] == "1:05"
     assert "FAILED" in (tmp_path / "summary.md").read_text(encoding="utf-8")
+
+
+def _ok_row(pair, beatmatched, beat_alignment):
+    return {"pair": pair, "a_path": f"a{pair}.mp3", "b_path": f"b{pair}.mp3", "a_name": "",
+            "b_name": "", "bpm_a": "120.00", "bpm_b": "121.00", "camelot_a": "8A",
+            "camelot_b": "9A", "grid_a": "x", "grid_b": "y", "beatmatched": beatmatched,
+            "length_bars": 8, "key_shift": 0, "a_exit": "1:05", "b_landing": "0:10",
+            "out_start": "1:05", "beat_alignment": beat_alignment, "final_reward": "1.0000",
+            "error": "", "elapsed_s": "1.0"}
+
+
+def test_summary_flags_beatmatched_rows_with_poor_alignment(tmp_path):
+    rows = [_ok_row(1, True, "0.3000"), _ok_row(2, True, "0.9000"),
+            _ok_row(3, False, "0.1000")]
+    bs.write_summary(rows, tmp_path)
+    with open(tmp_path / "summary.csv", encoding="utf-8") as f:
+        got = list(csv.DictReader(f))
+    assert [r["flag"] for r in got] == ["CHECK GRID", "", ""]
+    md = (tmp_path / "summary.md").read_text(encoding="utf-8").splitlines()
+    line = {i: next(l for l in md if l.startswith(f"| 0{i} ")) for i in (1, 2, 3)}
+    assert "CHECK GRID" in line[1]
+    assert "CHECK GRID" not in line[2] and "CHECK GRID" not in line[3]

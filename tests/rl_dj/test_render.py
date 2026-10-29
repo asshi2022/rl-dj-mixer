@@ -78,7 +78,7 @@ def test_b_gain_exactly_one_at_last_window_sample(track_factory):
 
 
 def test_window_is_b_native_lead_in(track_factory):
-    """B in the window is B's own audio from downbeat j-L to downbeat j."""
+    """B in the window is B's own audio: the L bars (at B's tempo) before downbeat j."""
     a, b = _pair(track_factory)
     ctx = PairContext.build(a, b)
     j = b.entries[0].bar
@@ -322,13 +322,14 @@ def test_final_mode_stereo_spans(track_factory):
 
 
 def test_a_cache_respects_window_length(track_factory):
-    """Two entries with different lead-in lengths reuse the same exit without mixing up A."""
+    """Two entries reuse the same exit; a grid glitch in one lead-in (downbeat j-L moved by
+    0.1 s) no longer changes the window: its length is tempo-derived."""
     a, b = _pair(track_factory, b_kw=dict(entries=(16, 24)))
-    b.downbeats[12] -= 0.1  # entry 0's 4-bar lead-in is 0.1 s longer than entry 1's
+    b.downbeats[12] -= 0.1
     ctx = PairContext.build(a, b)
     r0 = render_window(make_recipe(entry_choice=0), ctx)
     r1 = render_window(make_recipe(entry_choice=1), ctx)
-    assert r0.window_n - r1.window_n == round(0.1 * SR)
+    assert r0.window_n == r1.window_n == round(4 * BAR_N)
     for res in (r0, r1):
         assert len(res.mix) == res.window_n + res.post_n
         for lane in LANES:
@@ -350,7 +351,7 @@ def test_final_mode_stereo_stretch_and_key_shift(track_factory):
     for lane in LANES:
         assert res.a_lanes[lane].shape == res.mix.shape
         assert res.b_lanes[lane].shape == res.mix.shape
-    assert res.window_n == landing - round(b.downbeats[j - 4] * sr)
+    assert res.window_n == round(4 * (4 * 60.0 / b.bpm) * sr)  # L bars at B's tempo
     assert abs(res.window_n - 4 * 2.0 * sr) <= 1
     assert round(res.b_landing_s * sr) == landing
     assert res.b_landing_s - res.b_start_s == pytest.approx(res.window_n / sr, abs=1 / sr)
@@ -389,3 +390,133 @@ def test_a_vocal_untouched_for_small_stretch(track_factory):
     res = render_window(make_recipe(length_bars=4, a=flat_lane(fade=(0.0, 1.0))), ctx)
     one_bar = res.window_n // res.length_bars
     assert np.max(np.abs(res.a_lanes["vocals"][one_bar * 2: one_bar * 3])) > 0.0
+
+
+# --------------------------------------------------------------------------- tempo-derived spans
+# The window and A's source span come from the tempos, not from raw beat-tracker positions:
+# a missed/extra downbeat or a half-rate intro must not change the stretch factor.
+
+
+def _capture_stretch(monkeypatch):
+    calls = []
+    orig = render_mod.stretch_to_length
+    monkeypatch.setattr(render_mod, "stretch_to_length",
+                        lambda y, sr, n, q: (calls.append((len(y), n)), orig(y, sr, n, q))[1])
+    return calls
+
+
+def _assert_clicks_on_b_grid(res, n_beats=None):
+    """A's clicks (drums lane) sit on B's beats, counted back from the landing."""
+    e = np.square(res.a_lanes["drums"][: res.window_n].astype(np.float64))
+    beat_n = res.bar_n / 4
+    half = int(beat_n / 4)
+    tol = 0.040 * SR  # search-mode phase vocoder smear, as in test_a_beats_aligned_to_b_grid
+    n_beats = n_beats or int(4 * res.length_bars * 0.85)
+    for k in range(n_beats):
+        c = int(round(res.window_n - (4 * res.length_bars - k) * beat_n))
+        lo = max(0, c - half)
+        seg = e[lo:c + half]
+        around = e[max(0, c - int(beat_n / 2)):c + int(beat_n / 2)].sum()
+        assert seg.sum() > 0.8 * around > 0, k
+        centroid = lo + float(np.sum(np.arange(len(seg)) * seg) / seg.sum())
+        assert abs(centroid - c) <= tol, (k, (centroid - c) / SR)
+
+
+def _with_bar(cue, bar):
+    from dataclasses import replace
+
+    return replace(cue, bar=int(bar))
+
+
+def test_missing_b_downbeat_keeps_stretch_at_ratio(track_factory, monkeypatch):
+    """One missed downbeat in B's lead-in used to make the window a bar too long
+    (actual factor 0.77 while ratio 0.96)."""
+    a, b = _pair(track_factory, a_kw=dict(bpm=125.0, clicks=True, n_bars=40))
+    landing_s = b.entries[0].time
+    b.downbeats = np.delete(b.downbeats, 14)  # bar 14 missed by the tracker
+    b.entries = [_with_bar(b.entries[0], 15)]  # same landing time, one index earlier
+    ctx = PairContext.build(a, b)
+    calls = _capture_stretch(monkeypatch)
+    res = render_window(make_recipe(length_bars=4, a=flat_lane(fade=(0.875, 1.0))), ctx)
+    assert res.length_bars == 4
+    assert res.window_n == round(4 * BAR_N)
+    assert res.b_landing_s == pytest.approx(landing_s, abs=1 / SR)
+    n_src, n_out = calls[0]
+    assert n_out == res.window_n
+    assert n_src / n_out == pytest.approx(ctx.ratio, abs=1e-3)
+    _assert_clicks_on_b_grid(res)
+
+
+def test_half_rate_b_intro_keeps_stretch_at_ratio(track_factory, monkeypatch):
+    """Half-rate beats/downbeats in B's intro used to stretch A over 12 bars for L = 8."""
+    a, b = _pair(track_factory, a_kw=dict(bpm=125.0, clicks=True, n_bars=40))
+    landing_s = b.entries[0].time  # bar 16
+    b.beats = np.concatenate([b.beats[0:48:2], b.beats[48:]])  # bars 0..11 at half rate
+    b.downbeats = np.concatenate([b.downbeats[0:12:2], b.downbeats[12:]])
+    b.entries = [_with_bar(b.entries[0], 10)]
+    assert b.downbeats[10] == pytest.approx(landing_s)
+    ctx = PairContext.build(a, b)
+    calls = _capture_stretch(monkeypatch)
+    res = render_window(make_recipe(length_bars=8, a=flat_lane(fade=(0.875, 1.0))), ctx)
+    assert res.length_bars == 8
+    assert res.window_n == round(8 * BAR_N)
+    assert res.b_start_s == pytest.approx(landing_s - 16.0, abs=1 / SR)
+    n_src, n_out = calls[0]
+    assert n_src / n_out == pytest.approx(ctx.ratio, abs=1e-3)
+    _assert_clicks_on_b_grid(res)
+
+
+def test_missing_a_beat_keeps_stretch_at_ratio(track_factory, monkeypatch):
+    """A's span is L bars at A's tempo from the exit downbeat, not a count of A's beats."""
+    a, b = _pair(track_factory, a_kw=dict(bpm=125.0, clicks=True, n_bars=40))
+    i = a.exits[0].bar
+    k = int(np.argmin(np.abs(a.beats - a.downbeats[i])))
+    a.beats = np.delete(a.beats, k + 2)  # the tracker missed a beat right after the exit
+    ctx = PairContext.build(a, b)
+    calls = _capture_stretch(monkeypatch)
+    res = render_window(make_recipe(length_bars=4, a=flat_lane(fade=(0.875, 1.0))), ctx)
+    n_src, n_out = calls[0]
+    assert n_src / n_out == pytest.approx(ctx.ratio, abs=1e-3)
+    assert res.a_start_s == pytest.approx(a.downbeats[i], abs=1 / SR)
+    _assert_clicks_on_b_grid(res)
+
+
+def test_length_reduced_when_lead_in_time_is_short(track_factory, monkeypatch):
+    """Spurious downbeats put bar index 16 at 26 s: only 13 bars of B (by tempo) precede the
+    landing, so L = 16 does not fit and drops to 8 instead of squeezing 16 bars into 26 s."""
+    a, b = _pair(track_factory, a_kw=dict(bpm=125.0, n_bars=40))
+    extra = np.array([0.5, 2.5, 4.5])  # three spurious downbeats early in B
+    b.downbeats = np.sort(np.concatenate([b.downbeats, extra]))
+    b.entries = [_with_bar(b.entries[0], 16)]
+    assert b.downbeats[16] == pytest.approx(26.0)
+    ctx = PairContext.build(a, b)
+    calls = _capture_stretch(monkeypatch)
+    res = render_window(make_recipe(length_bars=16), ctx)
+    assert res.length_bars == 8
+    assert res.window_n == round(8 * BAR_N)
+    n_src, n_out = calls[0]
+    assert n_src / n_out == pytest.approx(ctx.ratio, abs=1e-3)
+
+
+def test_lead_in_shorter_than_four_bars_is_zero_padded(track_factory, monkeypatch):
+    """Even L = 4 does not fit before a 6 s landing: B's missing start is silence, the
+    window keeps its tempo-derived length and A keeps the ratio."""
+    a, b = _pair(track_factory, a_kw=dict(bpm=125.0, n_bars=40))
+    b.downbeats = np.sort(np.concatenate([b.downbeats, [1.0]]))  # bar 4 is now at 6 s
+    b.entries = [_with_bar(b.entries[0], 4)]
+    assert b.downbeats[4] == pytest.approx(6.0)
+    ctx = PairContext.build(a, b)
+    calls = _capture_stretch(monkeypatch)
+    res = render_window(make_recipe(length_bars=8, b=flat_lane(fade=(0.0, 0.125))), ctx)
+    assert res.length_bars == 4
+    assert res.window_n == round(4 * BAR_N)
+    assert res.b_start_s == pytest.approx(-2.0, abs=1 / SR)
+    assert res.b_landing_s == pytest.approx(6.0, abs=1 / SR)
+    n_src, n_out = calls[0]
+    assert n_src / n_out == pytest.approx(ctx.ratio, abs=1e-3)
+    pad = round(2.0 * SR)
+    for lane in LANES:
+        assert np.max(np.abs(res.b_lanes[lane][:pad])) == 0.0
+        # after the pad it is B from its very first sample
+        np.testing.assert_array_equal(res.b_lanes[lane][res.window_n - 100:res.window_n],
+                                      ctx.b_lanes[lane][round(6.0 * SR) - 100:round(6.0 * SR)])

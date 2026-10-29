@@ -331,3 +331,31 @@ def test_exit_last_resort_fallback():
     downbeats = np.arange(9) * 2.0
     cues = _exits(np.array([5]), downbeats, 18.0, np.zeros(9), 5)
     assert [(c.bar, c.source, c.score) for c in cues] == [(4, "fallback", 0.0)]
+
+
+def test_downbeats_regularised_to_majority_phase(tmp_path):
+    """beat_this-style downbeats on phase 1 with one spurious extra and one missing:
+    the analysis keeps every 4th beat on the majority phase."""
+    path, sep = _make_track(tmp_path, jump_bar=10)
+
+    def glitchy_grid(p, **kw):
+        g = _grid_fn(p)
+        down = list(g.beats[1::4])
+        del down[5]  # a missed downbeat
+        down.append(g.beats[22])  # a spurious one on phase 2
+        return BeatGrid(g.beats, np.sort(np.asarray(down)), g.bpm, "fake")
+
+    t = _analyze(tmp_path, path, sep, grid_fn=glitchy_grid)
+    np.testing.assert_array_equal(t.downbeats, t.beats[1::4])
+    assert len(t.bar_loudness_db) == len(t.downbeats)
+
+
+def test_downbeats_kept_when_too_few_beats():
+    from highlights_detector.rl_dj.track_analysis import regularise_downbeats
+
+    beats = np.arange(7) * 0.5
+    down = np.array([0.5, 2.5])
+    np.testing.assert_array_equal(regularise_downbeats(beats, down), down)
+    # no tracker downbeats at all: phase 0
+    beats = np.arange(16) * 0.5
+    np.testing.assert_array_equal(regularise_downbeats(beats, np.array([])), beats[0::4])

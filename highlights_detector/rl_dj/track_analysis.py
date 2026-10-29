@@ -14,7 +14,7 @@ from .beatgrid import detect_grid
 from .keys import camelot, detect_key
 from .recipe import LANES, MAX_ENTRIES, MAX_EXITS
 
-ANALYSIS_VERSION = "3"
+ANALYSIS_VERSION = "4"
 SEARCH_SR = 22050
 PHRASE_BARS = 8
 LEAD_IN_BARS = 4  # an entry needs at least this many bars of B before it
@@ -29,6 +29,7 @@ DROP_WINDOW = 4  # local-maximum neighbourhood, in bars
 DROP_MIN = 0.1  # raw drop score below this is noise, not a section start
 MERGE_BONUS = 0.25
 MERGE_CAP = 1.25
+REGULAR_MIN_BEATS = 8  # fewer beats than this: keep the tracker's downbeats as they are
 
 _EXTRACTOR = None  # FeatureExtractor loads Silero VAD; keep it across analyses
 
@@ -112,6 +113,29 @@ class TrackAnalysis:
         return self.to_json() == other.to_json()
 
     __hash__ = None
+
+
+# --------------------------------------------------------------------------- grid
+
+
+def regularise_downbeats(beats: np.ndarray, downbeats: np.ndarray) -> np.ndarray:
+    """Every 4th beat on the majority phase of the tracker's downbeats (4/4, spec 2.3).
+
+    Each tracker downbeat votes for ``(index of its nearest beat) mod 4``; the winning
+    phase ``p`` (lowest on ties, 0 without downbeats) gives ``beats[p::4]``. Missed, extra
+    or locally shifted downbeats thus disappear, and every bar is exactly 4 beats. Where
+    the beat grid itself is irregular (e.g. a half-rate intro) the bars follow the beats
+    anyway: the render only anchors on single downbeats and derives spans from the tempo.
+    """
+    beats = np.asarray(beats, dtype=float)
+    downbeats = np.asarray(downbeats, dtype=float)
+    if len(beats) < REGULAR_MIN_BEATS:
+        return downbeats
+    votes = np.zeros(4, dtype=int)
+    for t in downbeats:
+        votes[int(np.argmin(np.abs(beats - t))) % 4] += 1
+    p = int(np.argmax(votes))  # first maximum: lowest phase on ties
+    return beats[p::4].copy()
 
 
 # --------------------------------------------------------------------------- profiles
@@ -347,7 +371,7 @@ def analyze_track(
     low = _sum(stems["drums"], stems["bass"])
     grid = grid_fn(path, y=mix, sr=sr, low_y=low)
     beats = np.asarray(grid.beats, dtype=float)
-    downbeats = np.asarray(grid.downbeats, dtype=float)
+    downbeats = regularise_downbeats(beats, np.asarray(grid.downbeats, dtype=float))
     if len(downbeats) < 2:
         downbeats = beats[::4].copy()
     if len(downbeats) < MIN_BARS:
