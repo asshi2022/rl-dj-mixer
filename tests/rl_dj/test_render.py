@@ -854,3 +854,35 @@ def test_inaudible_stretch_keeps_a_long_window(track_factory):
     b = track_factory(name="b", bpm=120.0)
     res = render_window(make_recipe(length_bars=16), PairContext.build(a, b))
     assert res.beatmatched and res.length_bars == 16
+
+
+def test_trim_keeps_a_four_bar_window(track_factory):
+    """B silent for 7 of 8 bars: 4 bars remain (a 1-bar blend would be a cut)."""
+    a = track_factory(name="a", bpm=118.0)
+    b = track_factory(name="b", bpm=120.0)
+    ctx = PairContext.build(a, b)
+    res = render_window(make_recipe(length_bars=8, b=flat_lane(fade=(0.875, 1.0))), ctx)
+    assert res.length_bars == 4
+    four = render_window(make_recipe(length_bars=4, b=flat_lane(fade=(0.75, 1.0))), ctx)
+    for lane in LANES:  # B enters 1 bar before the landing either way
+        np.testing.assert_allclose(res.b_lanes[lane], four.b_lanes[lane], atol=1e-6)
+
+
+@pytest.mark.parametrize("a_bpm, b_bpm, a_bars, exit_bar", [
+    (118.0, 120.0, 32, 16),  # m = 1
+    (238.0, 120.0, 64, 32),  # m = 0.5: A's bar is half a window bar
+    (59.5, 120.0, 16, 4),    # m = 2: 3 lead bars are 1.5 bars of A
+])
+def test_trimmed_a_beats_stay_on_b_grid(track_factory, a_bpm, b_bpm, a_bars, exit_bar):
+    a = track_factory(name="a", bpm=a_bpm, n_bars=a_bars, entries=(exit_bar,),
+                      exits=(exit_bar,), clicks=True)
+    b = track_factory(name="b", bpm=b_bpm, n_bars=40, entries=(24,), clicks=True)
+    ctx = PairContext.build(a, b)
+    lane = {"drums": flat_lane(fade=(0.875, 1.0))}  # A's clicks audible to the end
+    res = render_window(make_recipe(length_bars=16, a=lane, b=flat_lane(fade=(0.75, 1.0))), ctx)
+    assert res.beatmatched and res.length_bars == 4
+    lead_s = res.a_start_s - float(a.downbeats[exit_bar])  # 12 window bars of A
+    assert lead_s == pytest.approx(12 * 4 * 60.0 / a_bpm / ctx.m, abs=0.002)
+    assert res.grid_offset_ms < 2.0 and res.grid_offset_p90_ms < 2.0
+    if ctx.m == 1.0:  # one A click per B beat (folded tempos click at half or double rate)
+        _assert_clicks_on_b_grid(res)

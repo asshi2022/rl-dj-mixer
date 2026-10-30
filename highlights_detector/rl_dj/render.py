@@ -24,7 +24,7 @@ rather than on two single 20 ms-quantised tracker beats. B's landing sample is u
 A is heard stretched only while B is audible: the leading bars of a recipe's window in
 which every B lane is still silent are trimmed off (A's original plays through them, its
 source start moves that many of its bars later, and the fades are re-expressed on the
-shorter window), and a stretch above ``LONG_STRETCH_LIMIT`` lasts at most
+shorter window; at least ``LENGTH_CHOICES[0]`` bars remain), and a stretch above ``LONG_STRETCH_LIMIT`` lasts at most
 ``LENGTH_CHOICES[0]`` bars.
 """
 from __future__ import annotations
@@ -214,7 +214,8 @@ def plan_spans(recipe: Recipe, a: TrackAnalysis, b: TrackAnalysis, m: float,
             factor = ibi_a / ibi_b
             if not beatmatchable(factor):
                 continue
-            lead = b_silent_bars(recipe, L)
+            # the trimmed window keeps LENGTH_CHOICES[0] bars: a shorter blend is a cut
+            lead = min(b_silent_bars(recipe, L), L - LENGTH_CHOICES[0])
             if (L - lead > LENGTH_CHOICES[0]
                     and abs(factor - 1.0) > LONG_STRETCH_LIMIT):
                 continue  # A would be heard slowed down for too long
