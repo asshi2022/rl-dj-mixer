@@ -765,3 +765,21 @@ def test_double_time_tracked_span_is_regular(track_factory, monkeypatch):
     assert res.beatmatched and res.length_bars == 8
     n_src, n_out = calls[0]
     assert n_src / n_out == pytest.approx(ctx.ratio, abs=1e-3)
+
+
+def test_grid_offsets_with_half_tempo_fold(track_factory):
+    """m = 0.5 (A 140 BPM into B 70 BPM): every 2nd A beat falls between B's beats by
+    design; with perfectly aligned grids the offsets are ~0 and nothing is flagged."""
+    from scripts.batch_stitch import grid_flag
+
+    a = track_factory(name="a", bpm=140.0, n_bars=40, exits=(24,))
+    b = track_factory(name="b", bpm=70.0, n_bars=24, entries=(16,))
+    ctx = PairContext.build(a, b)
+    assert ctx.m == 0.5
+    res = render_window(make_recipe(length_bars=4), ctx)
+    assert res.beatmatched
+    assert res.grid_offset_ms == pytest.approx(0.0, abs=1.0)
+    assert res.grid_offset_p90_ms == pytest.approx(0.0, abs=1.0)
+    row = {"beatmatched": True, "grid_offset_ms": res.grid_offset_ms,
+           "grid_offset_p90_ms": res.grid_offset_p90_ms}
+    assert grid_flag(row) == ""

@@ -455,9 +455,7 @@ def test_beat_alignment_nan_when_too_few_downbeats_measurable():
     assert np.isnan(m["beat_alignment"])
     assert np.isfinite(m["final_reward"])
     # only 2 downbeats with an A hit near them: still not measurable
-    beat_s = BAR_N / SR / 4
     a["drums"] = _clicks(np.array([2 * BAR_N / SR, 4 * BAR_N / SR]), n)
     a["other"] = _quiet(n)
     m = evaluate(_result(a, b, n), make_recipe(), _ctx())
     assert np.isnan(m["beat_alignment"]) and np.isfinite(m["final_reward"])
-    assert beat_s > 0

@@ -222,8 +222,10 @@ def grid_offsets(a: TrackAnalysis, b: TrackAnalysis, exit_s: float, a_start_s: f
     """(median, p90) |offset| in ms between A's tracked beats in [a_start, a_start + src)
     mapped into the window (x win / src) and the nearest tracked B beat.
 
-    Skipped: A's in-between beats of double-time-tracked stretches (more than a quarter
-    beat off A's own beat period ``ibi_a`` counted from the exit beat ``exit_s``) and
+    Skipped: A's beats between the window's beats (more than a quarter beat off the
+    folded period ``ibi_a`` = A's beat / m, counted from the exit beat ``exit_s``: the
+    in-between beats of double-time-tracked stretches, and every 2nd A beat when A is
+    folded at m = 0.5) and
     positions with no B beat within half a beat (holes in B's beat list). NaN with fewer
     than GRID_MIN_BEATS measurable beats."""
     t = np.asarray(a.beats, dtype=float)
@@ -398,7 +400,7 @@ def render_window(recipe: Recipe, ctx: PairContext) -> RenderResult:
     if beatmatched:
         exit_s = float(a.downbeats[a.exits[recipe.exit_choice].bar])
         off_med, off_p90 = grid_offsets(a, b, exit_s, a_start / sr, n_src / sr, window_n / sr,
-                                        b_start / sr, spans.ibi_a * ctx.m, spans.ibi_b)
+                                        b_start / sr, spans.ibi_a, spans.ibi_b)
     return RenderResult(
         mix=mix, a_lanes=a_out, b_lanes=b_out, sr=sr,
         window_n=window_n, post_n=post_n, bar_n=bar_s * sr, length_bars=L,
