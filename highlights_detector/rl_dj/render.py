@@ -20,12 +20,18 @@ rather than on two single 20 ms-quantised tracker beats. B's landing sample is u
 ``ctx.beatmatched`` is the global pre-check; a render whose actual factor
 ``n_src / window_n`` exceeds ``MAX_STRETCH`` takes the fallback path
 (``RenderResult.beatmatched`` is False).
+
+A is heard stretched only while B is audible: the leading bars of a recipe's window in
+which every B lane is still silent are trimmed off (A's original plays through them, its
+source start moves that many of its bars later, and the fades are re-expressed on the
+shorter window), and a stretch above ``LONG_STRETCH_LIMIT`` lasts at most
+``LENGTH_CHOICES[0]`` bars.
 """
 from __future__ import annotations
 
 import math
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -41,6 +47,8 @@ FALLBACK_LOW_LANES = ("drums", "bass")
 FALLBACK_LOW_END = 0.5  # A's drums/bass are gone by mid-window on the fallback path
 # A's vocal is gone within the first bar when the stretch exceeds this (instruments still stretch)
 VOCAL_STRETCH_LIMIT = 0.03
+# a stretch above this is heard as A slowing down: its stretched part is <= LENGTH_CHOICES[0] bars
+LONG_STRETCH_LIMIT = 0.02
 # LRU size per cache. Task 9's search samples only the top 4 (exit, entry) pairs:
 # <= 12 A keys (4 exits x 3 L) and <= 27 B keys (3 entries x 3 L x 3 shifts).
 CACHE_MAX = 32
@@ -120,12 +128,18 @@ def bar_seconds(t: TrackAnalysis) -> float:
 @dataclass(frozen=True)
 class Spans:
     """What a render's spans derive from (seconds; independent of the sample rate)."""
-    length_bars: int
+    length_bars: int  # the rendered window, after the lead trim
     beatmatched: bool  # this render: global pre-check, |factor - 1| <= MAX_STRETCH, regular
     ibi_b: float  # seconds per beat of B over the window (local tempo)
     ibi_a: float  # seconds per beat of A over its source span, folded (local ibi / m)
     factor: float  # A's source span / the window (1.0 on the fallback path)
     a_shift: float = 0.0  # A's source start minus A's exit downbeat, seconds
+    lead_bars: int = 0  # the recipe's leading B-silent bars trimmed off (A's original audio)
+
+
+def b_silent_bars(recipe: Recipe, L: int) -> int:
+    """Whole bars at the start of an L-bar window in which every B lane is still silent."""
+    return int(math.floor(min(s.fade_start for s in recipe.b_lanes.values()) * L + 1e-9))
 
 
 TRACKING_RATES = (1.0, 0.5, 2.0)  # beat_this may track a stretch double-time or half-rate
@@ -169,9 +183,11 @@ def plan_spans(recipe: Recipe, a: TrackAnalysis, b: TrackAnalysis, m: float,
     ``beatmatched`` is the pair's global pre-check. Otherwise L is the largest
     LENGTH_CHOICES value <= the recipe's L for which: A has L / m bars after the exit;
     L bars at B's *local* tempo fit before the landing (always true for L = 4: B's
-    missing start is then zero-padded); the actual factor is within MAX_STRETCH; and both
+    missing start is then zero-padded); the actual factor is within MAX_STRETCH; both
     B's lead-in and A's source span are regular constant-tempo spans (``span_regular``,
-    local tempo within LOCAL_TEMPO_TOL of the global one). No such L: fallback path.
+    local tempo within LOCAL_TEMPO_TOL of the global one); and, when the factor is more
+    than LONG_STRETCH_LIMIT off 1, at most LENGTH_CHOICES[0] bars remain after trimming
+    the leading B-silent bars (``b_silent_bars``). No such L: fallback path.
     """
     landing_s = float(b.downbeats[b.entries[recipe.entry_choice].bar])
     gb = 60.0 / b.bpm
@@ -198,6 +214,10 @@ def plan_spans(recipe: Recipe, a: TrackAnalysis, b: TrackAnalysis, m: float,
             factor = ibi_a / ibi_b
             if not beatmatchable(factor):
                 continue
+            lead = b_silent_bars(recipe, L)
+            if (L - lead > LENGTH_CHOICES[0]
+                    and abs(factor - 1.0) > LONG_STRETCH_LIMIT):
+                continue  # A would be heard slowed down for too long
             # anchors on the local beat lines (only where the local tempo is trusted)
             src_s = win_s * factor
             # (on the tracked beats' own line: a double-time stretch is regular too)
@@ -209,7 +229,8 @@ def plan_spans(recipe: Recipe, a: TrackAnalysis, b: TrackAnalysis, m: float,
                     and span_regular(a.beats, exit_fit, trk_a, exit_s, exit_s + src_s)):
                 continue
             shift = (exit_fit - exit_s) - factor * (land_fit - landing_s)
-            return Spans(L, True, ibi_b, ibi_a, factor, shift)
+            shift += lead * BEATS_PER_BAR * ibi_a  # A's own bars play through the trim
+            return Spans(L - lead, True, ibi_b, ibi_a, factor, shift, lead)
     L = FALLBACK_BARS  # not beat-matchable, or no regular constant-tempo span: fallback
     loc_b = b_local(L)
     ibi_b = loc_b[0] if loc_b is not None else gb
@@ -342,6 +363,17 @@ def _eq_morph(y: np.ndarray, sr: int, s: LaneSetting, w: np.ndarray) -> np.ndarr
     return y + _col(w, y) * (e - y)
 
 
+def _trim_fade(s: LaneSetting, lead: int, L: int, fade_out: bool) -> LaneSetting:
+    """``s`` (on the recipe's lead + L bar window) on the window without its first ``lead``
+    bars. A fade-out squeezed under one bar by the trim takes one bar from the start."""
+    def f(x):
+        return float(np.clip((x * (lead + L) - lead) / L, 0.0, 1.0))
+    fs, fe = f(s.fade_start), f(s.fade_end)
+    if fade_out:
+        fe = max(fe, min(1.0, fs + 1.0 / L))
+    return replace(s, fade_start=fs, fade_end=fe)
+
+
 def _fallback_fades(lane: str, fs: float, fe: float) -> tuple[float, float]:
     if lane not in FALLBACK_LOW_LANES:
         return fs, fe
@@ -372,11 +404,17 @@ def render_window(recipe: Recipe, ctx: PairContext) -> RenderResult:
     a_seg, a_start = _a_segment(ctx, recipe.exit_choice, L, window_n, n_src, spans.a_shift)
     b_seg = _b_segment(ctx, recipe.entry_choice, L, recipe.key_shift, b_start, window_n + post_n)
 
+    a_set, b_set = recipe.a_lanes, recipe.b_lanes
+    if spans.lead_bars:
+        k = spans.lead_bars
+        a_set = {lane: _trim_fade(s, k, L, True) for lane, s in a_set.items()}
+        b_set = {lane: _trim_fade(s, k, L, False) for lane, s in b_set.items()}
+
     t = np.linspace(0.0, 1.0, window_n)
     one_bar = 1.0 / L
     a_out, b_out = {}, {}
     for lane in LANES:
-        sa = recipe.a_lanes[lane]
+        sa = a_set[lane]
         fs, fe = sa.fade_start, sa.fade_end
         if not beatmatched:
             fs, fe = _fallback_fades(lane, fs, fe)
@@ -387,7 +425,7 @@ def render_window(recipe: Recipe, ctx: PairContext) -> RenderResult:
         ya = _eq_morph(ya, sr, sa, w_a) * _col(ops.fade_curve(window_n, fs, fe, "out"), ya)
         a_out[lane] = np.concatenate([ya, np.zeros((post_n,) + ya.shape[1:])]).astype(np.float32)
 
-        sb = recipe.b_lanes[lane]
+        sb = b_set[lane]
         yb = b_seg[lane][:window_n]
         s0 = min(sb.fade_end, 1.0 - one_bar)
         w_b = np.clip((1.0 - t) / (1.0 - s0), 0.0, 1.0)  # EQ released: exactly 0 at the landing

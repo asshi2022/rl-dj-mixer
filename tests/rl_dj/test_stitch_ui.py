@@ -1,3 +1,4 @@
+from dataclasses import replace
 from types import SimpleNamespace
 
 import gradio as gr
@@ -22,6 +23,8 @@ def _res(**kw):
                         downbeats=75.2 + (np.arange(60) - 36) * 240.0 / 122.0,
                         beats=75.2 + (np.arange(240) - 144) * 60.0 / 122.0, n_bars=60)
     rec = Recipe.random(np.random.default_rng(0), 1, 1, allow_shift=False)
+    # B audible from the window's first bar: no lead trim, the effective L is the length rule's
+    rec = replace(rec, b_lanes={l: replace(s, fade_start=0.0) for l, s in rec.b_lanes.items()})
     d = dict(a=a, b=b, recipe=rec, length_bars=8, beatmatched=True, pitch_enabled=True,
              markers={"key_shift": 1}, top=[(1.5, rec, {"x": 1.0})], metrics={"x": 1.0})
     d.update(kw)
@@ -143,8 +146,6 @@ def test_prune_cache(tmp_path):
 
 def _grid_res():
     """_res asking for L = 16 (A has only 10 bars after the exit)."""
-    from dataclasses import replace
-
     res = _res()
     rec = replace(res.recipe, length_bars=16, exit_choice=0, entry_choice=0)
     res.recipe, res.top = rec, [(1.5, rec, {"x": 1.0})]

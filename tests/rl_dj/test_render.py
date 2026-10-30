@@ -449,7 +449,7 @@ def test_missing_b_downbeat_keeps_stretch_at_ratio(track_factory, monkeypatch):
 
 def test_half_rate_b_intro_keeps_stretch_at_ratio(track_factory, monkeypatch):
     """Half-rate beats/downbeats in B's intro used to stretch A over 12 bars for L = 8."""
-    a, b = _pair(track_factory, a_kw=dict(bpm=125.0, clicks=True, n_bars=40))
+    a, b = _pair(track_factory, a_kw=dict(bpm=122.0, clicks=True, n_bars=40))
     landing_s = b.entries[0].time  # bar 16
     b.beats = np.concatenate([b.beats[0:48:2], b.beats[48:]])  # bars 0..11 at half rate
     b.downbeats = np.concatenate([b.downbeats[0:12:2], b.downbeats[12:]])
@@ -484,7 +484,7 @@ def test_missing_a_beat_keeps_stretch_at_ratio(track_factory, monkeypatch):
 def test_length_reduced_when_lead_in_time_is_short(track_factory, monkeypatch):
     """Spurious downbeats put bar index 16 at 26 s: only 13 bars of B (by tempo) precede the
     landing, so L = 16 does not fit and drops to 8 instead of squeezing 16 bars into 26 s."""
-    a, b = _pair(track_factory, a_kw=dict(bpm=125.0, n_bars=40))
+    a, b = _pair(track_factory, a_kw=dict(bpm=122.0, n_bars=40))
     extra = np.array([0.5, 2.5, 4.5])  # three spurious downbeats early in B
     b.downbeats = np.sort(np.concatenate([b.downbeats, extra]))
     b.entries = [_with_bar(b.entries[0], 16)]
@@ -682,7 +682,7 @@ def test_length_chosen_with_the_local_bar(track_factory):
     """B's global tempo says 121 BPM (16 bars = 31.7 s fit before a 32.34 s landing) but
     its lead-in really plays at 117.6 BPM (16 bars = 32.64 s): L = 16 would start before
     B's beginning, so L = 8 is used."""
-    a = track_factory(name="a", bpm=122.0, n_bars=40)
+    a = track_factory(name="a", bpm=119.5, n_bars=40)  # within LONG_STRETCH_LIMIT of 117.6
     b = track_factory(name="b", bpm=60.0 / 0.51, n_bars=32, entries=(16,))
     b.bpm = 121.0
     b.beats = b.beats[1:] - 0.3
@@ -755,10 +755,10 @@ def test_grid_offsets_see_a_misaligned_anchor(track_factory, monkeypatch):
 def test_double_time_tracked_span_is_regular(track_factory, monkeypatch):
     """092548-like: beat_this tracks A's source span double-time (extra beats halfway).
     That is still a constant-tempo span: beat-matched, A's span is L bars at A's tempo."""
-    a, b = _pair(track_factory, a_kw=dict(bpm=125.0, n_bars=40))
+    a, b = _pair(track_factory, a_kw=dict(bpm=122.0, n_bars=40))
     i = a.exits[0].bar
     after = a.beats[a.beats >= a.downbeats[i] - 1e-6]
-    a.beats = np.sort(np.concatenate([a.beats, after[:-1] + 0.24]))
+    a.beats = np.sort(np.concatenate([a.beats, after[:-1] + 30.0 / 122.0]))
     ctx = PairContext.build(a, b)
     calls = _capture_stretch(monkeypatch)
     res = render_window(make_recipe(length_bars=8), ctx)
@@ -783,3 +783,74 @@ def test_grid_offsets_with_half_tempo_fold(track_factory):
     row = {"beatmatched": True, "grid_offset_ms": res.grid_offset_ms,
            "grid_offset_p90_ms": res.grid_offset_p90_ms}
     assert grid_flag(row) == ""
+
+
+# --------------------------------------------------------------------------- short stretched part
+# Listening checkpoint #2: A must not be heard slowed down long before the transition. A is
+# stretched only while B is audible (bars where every B lane is still silent are A's own
+# audio), and an audible stretch (> LONG_STRETCH_LIMIT) lasts at most LENGTH_CHOICES[0] bars.
+
+
+def test_a_plays_unstretched_until_b_enters(track_factory):
+    a = track_factory(name="a", bpm=118.0)
+    b = track_factory(name="b", bpm=120.0, freqs={"vocals": 330.0})
+    ctx = PairContext.build(a, b)
+    res = render_window(make_recipe(length_bars=8, b=flat_lane(fade=(0.5, 1.0))), ctx)
+    assert res.beatmatched
+    assert res.length_bars == 4  # the 4 bars before B enters are A's original audio
+    exit_s = float(a.downbeats[a.exits[0].bar])
+    assert res.a_start_s == pytest.approx(exit_s + 4 * 4 * 60.0 / 118.0, abs=0.002)
+    landing_s = float(b.downbeats[b.entries[0].bar])
+    assert res.b_start_s == pytest.approx(landing_s - 4 * 2.0, abs=0.002)
+    assert res.stretch == pytest.approx(120.0 / 118.0, abs=1e-3)
+    # B is the same as a 4-bar window with B fading in from its first sample
+    ref = render_window(make_recipe(length_bars=4, b=flat_lane(fade=(0.0, 1.0))), ctx)
+    for lane in LANES:
+        np.testing.assert_allclose(res.b_lanes[lane], ref.b_lanes[lane], atol=1e-6)
+
+
+def test_trim_counts_the_earliest_b_lane(track_factory):
+    a = track_factory(name="a", bpm=118.0)
+    b = track_factory(name="b", bpm=120.0)
+    b_lanes = {l: flat_lane(fade=(0.75, 1.0)) for l in LANES}
+    b_lanes["bass"] = flat_lane(fade=(0.25, 1.0))  # bass enters after 2 of 8 bars
+    res = render_window(make_recipe(length_bars=8, b=b_lanes), PairContext.build(a, b))
+    assert res.length_bars == 6
+
+
+def test_a_lane_gone_before_b_enters_fades_over_a_bar(track_factory):
+    """An A lane whose fade ended in the trimmed bars now fades out over one bar from B's
+    entry instead of being cut on a sample."""
+    a = track_factory(name="a", bpm=118.0)
+    b = track_factory(name="b", bpm=120.0)
+    res = render_window(make_recipe(length_bars=8, a=flat_lane(fade=(0.0, 0.25)),
+                                    b=flat_lane(fade=(0.5, 1.0))), PairContext.build(a, b))
+    assert res.length_bars == 4
+    one_bar = res.window_n // 4
+    y = np.abs(res.a_lanes["other"])
+    assert np.max(y[:one_bar // 4]) > 0.05
+    assert np.max(y[one_bar // 2: 3 * one_bar // 4]) > 0.0
+    assert np.max(y[one_bar + 2:]) == 0.0
+
+
+def test_audible_stretch_lasts_at_most_four_bars(track_factory):
+    # 5 % stretch: beat-matchable, audible over a long window
+    a = track_factory(name="a", bpm=100.0)
+    b = track_factory(name="b", bpm=95.0, n_bars=40, entries=(24,))
+    ctx = PairContext.build(a, b)
+    assert ctx.beatmatched and abs(ctx.ratio - 1) > render_mod.LONG_STRETCH_LIMIT
+    res = render_window(make_recipe(length_bars=16), ctx)
+    assert res.beatmatched and res.length_bars == 4
+    assert render_mod.window_length(make_recipe(length_bars=16), a, b) == 4
+    # B silent for 12 of 16 bars: the 4 stretched bars are allowed as they are
+    late = render_window(make_recipe(length_bars=16, b=flat_lane(fade=(0.75, 1.0))), ctx)
+    assert late.beatmatched and late.length_bars == 4
+    exit_s = float(a.downbeats[a.exits[0].bar])
+    assert late.a_start_s == pytest.approx(exit_s + 12 * 4 * 0.6, abs=0.002)
+
+
+def test_inaudible_stretch_keeps_a_long_window(track_factory):
+    a = track_factory(name="a", bpm=118.0)
+    b = track_factory(name="b", bpm=120.0)
+    res = render_window(make_recipe(length_bars=16), PairContext.build(a, b))
+    assert res.beatmatched and res.length_bars == 16
