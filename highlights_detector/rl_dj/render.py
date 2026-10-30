@@ -45,7 +45,12 @@ VOCAL_STRETCH_LIMIT = 0.03
 # <= 12 A keys (4 exits x 3 L) and <= 27 B keys (3 entries x 3 L x 3 shifts).
 CACHE_MAX = 32
 SAME_LENGTH_S = 0.002  # skip the stretch only when A's span is within 2 ms of the window
-LOCAL_TEMPO_TOL = 0.03  # a local tempo further than this from the global one is not trusted
+LOCAL_TEMPO_TOL = 0.03  # a local tempo further than this from the global one: irregular span
+REGULAR_MIN_BEATS = 8  # a regular span has at least this many tracked beats ...
+REGULAR_MEDIAN_S = 0.025  # ... median |residual| from its beat line at most this ...
+REGULAR_P90_S = 0.050  # ... and 90th-percentile |residual| at most this
+SPAN_EDGE_S = 0.05  # span limits are widened by this (a frame-quantised beat on the limit)
+GRID_MIN_BEATS = 4  # fewer measurable beats: the grid offsets are NaN
 
 
 @dataclass
@@ -64,6 +69,10 @@ class RenderResult:
     b_landing_s: float = 0.0  # B's drop, in B
     a_src_n: int = 0  # samples of A (from a_start_s) the window consumed
     stretch: float = 1.0  # actual stretch factor a_src_n / window_n (1.0 on the fallback path)
+    # A's tracked beats mapped into the window vs B's tracked beats (|offset|, ms); NaN on
+    # the fallback path or with fewer than GRID_MIN_BEATS measurable beats
+    grid_offset_ms: float = float("nan")  # median
+    grid_offset_p90_ms: float = float("nan")  # 90th percentile
 
     def __post_init__(self):
         if self.window_n is None:
@@ -82,8 +91,9 @@ class PairContext:
     b_lanes: dict | None
     quality: str = "search"
     mono: bool = True
-    # (exit_choice, L, window_n, n_src, start sample) -> (lanes, start sample): window_n
-    # follows B's local tempo, so two entries with the same L can need different targets
+    # (exit_choice, L, window_n, n_src, start sample) -> (lanes, start sample). window_n,
+    # n_src and the start sample depend on the entry too (B's local tempo, a_shift), so
+    # two entries with the same exit and L can need different A segments
     a_cache: OrderedDict = field(default_factory=OrderedDict, repr=False)
     # (entry, L, shift, start sample, n)
     b_cache: OrderedDict = field(default_factory=OrderedDict, repr=False)
@@ -102,78 +112,134 @@ class PairContext:
         )
 
 
-def effective_length(length_bars: int, bars_before_landing: int, bars_after_exit: int) -> int:
-    """Largest LENGTH_CHOICES value that fits the recipe, B's lead-in and A's tail (min 4)."""
-    fits = [c for c in LENGTH_CHOICES
-            if c <= length_bars and c <= bars_before_landing and c <= bars_after_exit]
-    return max(fits) if fits else LENGTH_CHOICES[0]
-
-
 def bar_seconds(t: TrackAnalysis) -> float:
     """One bar at the track's tempo (4/4, constant tempo)."""
     return BEATS_PER_BAR * 60.0 / t.bpm
-
-
-def _window_bars(recipe: Recipe, a: TrackAnalysis, b: TrackAnalysis, m: float,
-                 beatmatched: bool) -> int:
-    """Effective L. B's lead-in is measured in time at B's tempo (the window must not start
-    before B's beginning); A's tail stays in A's own bars (A needs L / m of them)."""
-    if not beatmatched:
-        return FALLBACK_BARS
-    i = a.exits[recipe.exit_choice].bar
-    landing_s = float(b.downbeats[b.entries[recipe.entry_choice].bar])
-    before = math.floor(landing_s / bar_seconds(b) + 1e-6)
-    return effective_length(recipe.length_bars, before, math.floor((a.n_bars - i) * m))
 
 
 @dataclass(frozen=True)
 class Spans:
     """What a render's spans derive from (seconds; independent of the sample rate)."""
     length_bars: int
-    beatmatched: bool  # this render: global pre-check and |factor - 1| <= MAX_STRETCH
+    beatmatched: bool  # this render: global pre-check, |factor - 1| <= MAX_STRETCH, regular
     ibi_b: float  # seconds per beat of B over the window (local tempo)
     ibi_a: float  # seconds per beat of A over its source span, folded (local ibi / m)
     factor: float  # A's source span / the window (1.0 on the fallback path)
     a_shift: float = 0.0  # A's source start minus A's exit downbeat, seconds
 
 
-def _local_ibi(beats: np.ndarray, lo: float, hi: float, global_ibi: float) -> float:
-    ibi = precise_ibi(beats, lo, hi)
-    if ibi is None or abs(ibi / global_ibi - 1.0) > LOCAL_TEMPO_TOL:
-        return global_ibi
-    return ibi
+TRACKING_RATES = (1.0, 0.5, 2.0)  # beat_this may track a stretch double-time or half-rate
+
+
+def _local_ibi(beats: np.ndarray, lo: float, hi: float,
+               global_ibi: float) -> tuple[float, float, bool] | None:
+    """(ibi, tracked_ibi, trusted) over [lo, hi].
+
+    ``tracked_ibi`` is the precise local IBI of the tracked beats; when the stretch is
+    tracked double-time or half-rate it is ~1/2 or 2x the track's beat, and ``ibi`` is
+    the beat at the track's rate (tracked_ibi / rate). Too few regular beats: the global
+    IBI, untrusted. None when the local tempo is more than LOCAL_TEMPO_TOL off the global
+    one at every tracking rate: not a constant-tempo span of this track."""
+    tracked = precise_ibi(beats, lo, hi)
+    if tracked is None:
+        return global_ibi, global_ibi, False
+    for rate in TRACKING_RATES:
+        if abs(tracked / (global_ibi * rate) - 1.0) <= LOCAL_TEMPO_TOL:
+            return tracked / rate, tracked, True
+    return None
+
+
+def span_regular(beats: np.ndarray, anchor: float, ibi: float, lo: float, hi: float) -> bool:
+    """Whether the beats in [lo, hi] sit on the line ``anchor + n * ibi``: at least
+    REGULAR_MIN_BEATS beats, median |residual| <= REGULAR_MEDIAN_S, p90 <= REGULAR_P90_S.
+    Half-rate or missed beats are on the line (n is rounded), jitter or drift is not;
+    ``ibi`` is the tracked beats' own period (half the beat in a double-time stretch)."""
+    t = np.asarray(beats, dtype=float)
+    t = t[(t >= lo - SPAN_EDGE_S) & (t <= hi + SPAN_EDGE_S)]
+    if len(t) < REGULAR_MIN_BEATS:
+        return False
+    r = np.abs(t - (anchor + np.round((t - anchor) / ibi) * ibi))
+    return bool(np.median(r) <= REGULAR_MEDIAN_S and np.percentile(r, 90) <= REGULAR_P90_S)
 
 
 def plan_spans(recipe: Recipe, a: TrackAnalysis, b: TrackAnalysis, m: float,
                beatmatched: bool) -> Spans:
-    """L, path and local tempos of one render. ``beatmatched`` is the pair's global
-    pre-check; the render falls back when its actual factor exceeds ``MAX_STRETCH``."""
-    L = _window_bars(recipe, a, b, m, beatmatched)
+    """L, path, local tempos and A's start refinement of one render.
+
+    ``beatmatched`` is the pair's global pre-check. Otherwise L is the largest
+    LENGTH_CHOICES value <= the recipe's L for which: A has L / m bars after the exit;
+    L bars at B's *local* tempo fit before the landing (always true for L = 4: B's
+    missing start is then zero-padded); the actual factor is within MAX_STRETCH; and both
+    B's lead-in and A's source span are regular constant-tempo spans (``span_regular``,
+    local tempo within LOCAL_TEMPO_TOL of the global one). No such L: fallback path.
+    """
     landing_s = float(b.downbeats[b.entries[recipe.entry_choice].bar])
-    ibi_b_global = 60.0 / b.bpm
+    gb = 60.0 / b.bpm
 
-    def ibi_b_for(n_bars):
-        return _local_ibi(b.beats, landing_s - n_bars * BEATS_PER_BAR * ibi_b_global,
-                          landing_s, ibi_b_global)
+    def b_local(n_bars):
+        return _local_ibi(b.beats, landing_s - n_bars * BEATS_PER_BAR * gb, landing_s, gb)
 
-    ibi_b = ibi_b_for(L)
     if beatmatched:
-        exit_s = float(a.downbeats[a.exits[recipe.exit_choice].bar])
-        ibi_a_global = 60.0 / a.bpm
-        ibi_a = _local_ibi(a.beats, exit_s, exit_s + L * BEATS_PER_BAR * ibi_a_global / m,
-                           ibi_a_global) / m
-        factor = ibi_a / ibi_b
-        if beatmatchable(factor):
-            # anchors on the local beat lines: A starts where its line puts the exit beat,
-            # moved by the landing beat's residual so A's beats meet B's line
+        i = a.exits[recipe.exit_choice].bar
+        exit_s = float(a.downbeats[i])
+        ga = 60.0 / a.bpm
+        a_bars = math.floor((a.n_bars - i) * m)
+        cands = [c for c in LENGTH_CHOICES if c <= recipe.length_bars and c <= a_bars]
+        for L in sorted(cands or [LENGTH_CHOICES[0]], reverse=True):
+            loc_b = b_local(L)
+            loc_a = _local_ibi(a.beats, exit_s, exit_s + L * BEATS_PER_BAR * ga / m, ga)
+            if loc_b is None or loc_a is None:
+                continue  # a local tempo far from the global one: not a regular span
+            (ibi_b, trk_b, trust_b), (ibi_a_raw, trk_a, trust_a) = loc_b, loc_a
             win_s = L * BEATS_PER_BAR * ibi_b
-            exit_fit = fit_beat(a.beats, exit_s, ibi_a * m, exit_s, exit_s + win_s * factor)
-            land_fit = fit_beat(b.beats, landing_s, ibi_b, landing_s - win_s, landing_s)
+            if L > LENGTH_CHOICES[0] and win_s > landing_s + 1e-6:
+                continue  # L bars at B's local tempo start before B's beginning
+            ibi_a = ibi_a_raw / m
+            factor = ibi_a / ibi_b
+            if not beatmatchable(factor):
+                continue
+            # anchors on the local beat lines (only where the local tempo is trusted)
+            src_s = win_s * factor
+            # (on the tracked beats' own line: a double-time stretch is regular too)
+            exit_fit = (fit_beat(a.beats, exit_s, trk_a, exit_s, exit_s + src_s)
+                        if trust_a else exit_s)
+            land_fit = (fit_beat(b.beats, landing_s, trk_b, landing_s - win_s, landing_s)
+                        if trust_b else landing_s)
+            if not (span_regular(b.beats, land_fit, trk_b, landing_s - win_s, landing_s)
+                    and span_regular(a.beats, exit_fit, trk_a, exit_s, exit_s + src_s)):
+                continue
             shift = (exit_fit - exit_s) - factor * (land_fit - landing_s)
             return Spans(L, True, ibi_b, ibi_a, factor, shift)
-        L = FALLBACK_BARS  # this span's tempos are too far apart after all: fallback path
-        ibi_b = ibi_b_for(L)
+    L = FALLBACK_BARS  # not beat-matchable, or no regular constant-tempo span: fallback
+    loc_b = b_local(L)
+    ibi_b = loc_b[0] if loc_b is not None else gb
     return Spans(L, False, ibi_b, ibi_b, 1.0)
+
+
+def grid_offsets(a: TrackAnalysis, b: TrackAnalysis, exit_s: float, a_start_s: float,
+                 src_s: float, win_s: float, b_start_s: float, ibi_a: float,
+                 ibi_b: float) -> tuple[float, float]:
+    """(median, p90) |offset| in ms between A's tracked beats in [a_start, a_start + src)
+    mapped into the window (x win / src) and the nearest tracked B beat.
+
+    Skipped: A's in-between beats of double-time-tracked stretches (more than a quarter
+    beat off A's own beat period ``ibi_a`` counted from the exit beat ``exit_s``) and
+    positions with no B beat within half a beat (holes in B's beat list). NaN with fewer
+    than GRID_MIN_BEATS measurable beats."""
+    t = np.asarray(a.beats, dtype=float)
+    t = t[(t >= a_start_s - SPAN_EDGE_S) & (t < a_start_s + src_s - SPAN_EDGE_S)]
+    ph = (t - exit_s) / ibi_a
+    t = t[np.abs(ph - np.round(ph)) < 0.25]
+    pos = (t - a_start_s) * (win_s / src_s)
+    bb = np.asarray(b.beats, dtype=float) - b_start_s
+    bb = bb[(bb >= -ibi_b) & (bb <= win_s + ibi_b)]
+    if len(bb) == 0 or len(pos) == 0:
+        return float("nan"), float("nan")
+    off = np.abs(pos[:, None] - bb[None, :]).min(axis=1)
+    off = off[off <= 0.5 * ibi_b]
+    if len(off) < GRID_MIN_BEATS:
+        return float("nan"), float("nan")
+    return float(np.median(off) * 1000.0), float(np.percentile(off, 90) * 1000.0)
 
 
 def window_length(recipe: Recipe, a: TrackAnalysis, b: TrackAnalysis) -> int:
@@ -312,7 +378,7 @@ def render_window(recipe: Recipe, ctx: PairContext) -> RenderResult:
         fs, fe = sa.fade_start, sa.fade_end
         if not beatmatched:
             fs, fe = _fallback_fades(lane, fs, fe)
-        elif lane == "vocals" and abs(n_src / window_n - 1.0) > VOCAL_STRETCH_LIMIT:
+        elif lane == "vocals" and abs(spans.factor - 1.0) > VOCAL_STRETCH_LIMIT:
             fs, fe = 0.0, min(fe, one_bar)  # never let a stretched vocal be heard
         ya = a_seg[lane]
         w_a = np.clip(t / max(fs, one_bar), 0.0, 1.0)  # EQ fades in over the first bar(s)
@@ -328,10 +394,16 @@ def render_window(recipe: Recipe, ctx: PairContext) -> RenderResult:
         b_out[lane] = np.concatenate([yb, b_seg[lane][window_n:]]).astype(np.float32)
 
     mix = (sum(a_out.values()) + sum(b_out.values())).astype(np.float32)
+    off_med = off_p90 = float("nan")
+    if beatmatched:
+        exit_s = float(a.downbeats[a.exits[recipe.exit_choice].bar])
+        off_med, off_p90 = grid_offsets(a, b, exit_s, a_start / sr, n_src / sr, window_n / sr,
+                                        b_start / sr, spans.ibi_a * ctx.m, spans.ibi_b)
     return RenderResult(
         mix=mix, a_lanes=a_out, b_lanes=b_out, sr=sr,
         window_n=window_n, post_n=post_n, bar_n=bar_s * sr, length_bars=L,
         beatmatched=beatmatched,
         a_start_s=a_start / sr, b_start_s=b_start / sr, b_landing_s=landing / sr,
         a_src_n=n_src, stretch=n_src / window_n if beatmatched else 1.0,
+        grid_offset_ms=off_med, grid_offset_p90_ms=off_p90,
     )

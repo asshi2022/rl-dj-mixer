@@ -14,7 +14,7 @@ from .beatgrid import detect_grid
 from .keys import camelot, detect_key
 from .recipe import LANES, MAX_ENTRIES, MAX_EXITS
 
-ANALYSIS_VERSION = "5"
+ANALYSIS_VERSION = "6"
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CACHE_ROOT = PROJECT_ROOT / "cache"  # cache dirs never depend on the working directory
 SEARCH_SR = 22050
@@ -32,7 +32,7 @@ DROP_MIN = 0.1  # raw drop score below this is noise, not a section start
 MERGE_BONUS = 0.25
 MERGE_CAP = 1.25
 REGULAR_MIN_BEATS = 8  # fewer beats than this: keep the tracker's downbeats as they are
-SEGMENT_GAP = 1.5  # an IBI above this x median splits the beats into phase segments
+SEGMENT_GAP = 4.0  # an IBI above this x median is a break: independent phase segments
 PHASE_SWITCH_RUN = 3  # consecutive tracker downbeats that must agree to switch the phase
 PHASE_WINDOW = 4  # recent tracker downbeats that set / must still support the active phase
 
@@ -127,11 +127,14 @@ class TrackAnalysis:
 def regularise_downbeats(beats: np.ndarray, raw_downbeats: np.ndarray) -> np.ndarray:
     """Every 4th beat, on the tracker's *local* downbeat phase (4/4, spec 2.3).
 
-    The beats are split into segments at gaps (IBI > ``SEGMENT_GAP`` x median: a missed
-    beat shifts every later bar line by one list index). Inside a segment each tracker
-    downbeat has a phase ``(index of its nearest beat - segment start) mod 4``. The segment
-    starts on the majority phase of its first ``PHASE_WINDOW`` downbeats; walking the
-    downbeats in order, the phase switches to ``q`` when
+    Beats are counted on a virtual index at the track's tempo: each tracked IBI advances it
+    by ``max(1, rint(ibi / median_ibi))``, so a half-rate stretch (beat_this tracking every
+    2nd beat) or a missed beat counts the beats that are really there. The beats split
+    into independent segments only at breaks (IBI > ``SEGMENT_GAP`` x median). Each tracker
+    downbeat has the phase ``v[nearest beat] mod 4``. A segment starts on the first
+    majority among its first tracker downbeats (the first phase with two votes once at
+    least ``PHASE_WINDOW`` are seen; ties to the phase seen first); walking the downbeats
+    in order, the phase switches to ``q`` when
 
     * ``PHASE_SWITCH_RUN`` consecutive downbeats agree on ``q`` (a missed/extra beat or a
       section change; a stray downbeat or two never moves the bar lines), or
@@ -139,25 +142,31 @@ def regularise_downbeats(beats: np.ndarray, raw_downbeats: np.ndarray) -> np.nda
       is their majority (a tracker that wobbles between two other phases, e.g. marking
       every 2nd beat of an intro, never keeps the bar lines on a phase it does not mark).
 
-    Ties go to the phase seen first. The new phase starts at the first downbeat of the run
-    / window that is on it. Downbeats are the beats on the active phase of each stretch; a
-    switch that would leave a 1-beat bar drops that bar's downbeat (the extra beat is
-    absorbed by the bar before). Bars have 4 beats except at a switch, where they follow
-    the tracker. The render only anchors on single downbeats; spans are tempo-derived.
-    Without tracker downbeats a segment is on phase 0.
+    The new phase starts at the first downbeat of the run / window that is on it; the old
+    phase runs up to there. Bar lines are the virtual beats ``p + 4n`` of each stretch,
+    each mapped to the first tracked beat at or after it. A switch that would leave a bar
+    of 1 virtual beat drops that bar line (the extra beat is absorbed by the bar before).
+    Without tracker downbeats a segment is on phase 0. The render only anchors on single
+    downbeats; spans are tempo-derived.
     """
     beats = np.asarray(beats, dtype=float)
     raw = np.sort(np.asarray(raw_downbeats, dtype=float))
     if len(beats) < REGULAR_MIN_BEATS:
         return raw
     ibi = np.diff(beats)
-    cuts = np.flatnonzero(ibi > SEGMENT_GAP * float(np.median(ibi))) + 1
+    med = float(np.median(ibi))
+    cuts = np.flatnonzero(ibi > SEGMENT_GAP * med) + 1
     bounds = [0, *cuts.tolist(), len(beats)]
     nearest = np.array([int(np.argmin(np.abs(beats - t))) for t in raw], dtype=int)
     out: list[int] = []
     for s0, s1 in zip(bounds[:-1], bounds[1:]):
-        ks = nearest[(nearest >= s0) & (nearest < s1)]
-        out.extend(_segment_downbeats(s0, s1, ks))
+        steps = np.maximum(1, np.rint(ibi[s0:s1 - 1] / med)).astype(int)
+        v = np.concatenate([[0], np.cumsum(steps)])  # virtual beat of beats s0..s1-1
+        ks = nearest[(nearest >= s0) & (nearest < s1)] - s0
+        for line in _segment_bar_lines(v, ks):
+            k = int(np.searchsorted(v, line, side="left"))  # first beat at/after the line
+            if k < len(v) and (not out or out[-1] != s0 + k):
+                out.append(s0 + k)
     return beats[np.asarray(out, dtype=int)].copy()
 
 
@@ -169,15 +178,27 @@ def _majority(phases) -> int:
     return next(q for q in phases if counts[q] == best)
 
 
-def _segment_downbeats(s0: int, s1: int, ks: np.ndarray) -> list[int]:
-    """Beat indices of the downbeats of beats [s0, s1), given tracker downbeats ``ks``."""
-    phases = [int(q) for q in (ks - s0) % 4]
+def _start_phase(phases: list[int]) -> int:
+    """The first majority: the prefix of at least PHASE_WINDOW downbeats (or all of them)
+    where some phase first has two votes."""
+    for w in range(min(PHASE_WINDOW, len(phases)), len(phases) + 1):
+        if max(phases[:w].count(q) for q in phases[:w]) >= 2:
+            return _majority(phases[:w])
+    return _majority(phases)
+
+
+def _segment_bar_lines(v: np.ndarray, ks: np.ndarray) -> list[int]:
+    """Virtual beats of the bar lines of a segment with virtual index ``v``, given the
+    (segment-relative) beat indices ``ks`` of the tracker downbeats in it."""
+    end = int(v[-1]) + 1
+    phases = [int(v[k]) % 4 for k in ks]
+    starts = [int(v[k]) for k in ks]
     run, win = PHASE_SWITCH_RUN, PHASE_WINDOW
     if not phases:
-        stretches = [(s0, 0)]
+        stretches = [(0, 0)]
     else:
-        active = _majority(phases[:win])
-        stretches = [(s0, active)]
+        active = _start_phase(phases)
+        stretches = [(0, active)]
         for i in range(len(phases)):
             group = None
             if i + 1 >= run and len(set(phases[i + 1 - run:i + 1])) == 1 \
@@ -187,15 +208,15 @@ def _segment_downbeats(s0: int, s1: int, ks: np.ndarray) -> list[int]:
                 group = list(range(i + 1 - win, i + 1))
             if group is not None:
                 active = _majority([phases[g] for g in group])
-                start = next(int(ks[g]) for g in group if phases[g] == active)
+                start = next(starts[g] for g in group if phases[g] == active)
                 stretches.append((max(start, stretches[-1][0] + 1), active))
     out: list[int] = []
-    ends = [start for start, _ in stretches[1:]] + [s1]
+    ends = [start for start, _ in stretches[1:]] + [end]
     for (start, p), stop in zip(stretches, ends):
-        idx = list(range(start + (p - (start - s0)) % 4, stop, 4))
-        if out and idx and idx[0] - out[-1] < 2:
+        lines = list(range(start + (p - start) % 4, stop, 4))
+        if out and lines and lines[0] - out[-1] < 2:
             out.pop()  # 1-beat bar: the previous bar absorbs the extra beat
-        out.extend(idx)
+        out.extend(lines)
     return out
 
 

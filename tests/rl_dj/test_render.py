@@ -626,18 +626,74 @@ def test_vocal_rule_uses_the_actual_stretch(track_factory):
     assert np.max(np.abs(res.a_lanes["vocals"][one_bar + 2:])) == 0.0
 
 
-def test_local_tempo_ignored_when_far_from_global(track_factory, monkeypatch):
-    """A local tempo more than 3 % off the global one (e.g. a half-time section misread)
-    is not trusted: the span falls back to the global tempo."""
+def test_local_tempo_far_from_global_is_irregular(track_factory, monkeypatch):
+    """A local tempo more than 3 % off the global one is not a constant-tempo span: no L
+    is regular, so the render takes the fallback path (A unstretched)."""
     a, b = _pair(track_factory, a_kw=dict(bpm=125.0, n_bars=40))
     i = a.exits[0].bar
     after = a.beats >= a.downbeats[i] - 1e-6
     a.beats = np.concatenate([a.beats[~after], a.downbeats[i] + (a.beats[after] - a.downbeats[i]) * 1.05])
     ctx = PairContext.build(a, b)
+    assert ctx.beatmatched
     calls = _capture_stretch(monkeypatch)
-    render_window(make_recipe(length_bars=4), ctx)
-    n_src, n_out = calls[0]
-    assert n_src / n_out == pytest.approx(ctx.ratio, abs=1e-3)
+    res = render_window(make_recipe(length_bars=4), ctx)
+    assert not res.beatmatched
+    assert calls == []
+
+
+def _jitter(beats, mask, amount):
+    """Alternately push the masked beats early / late by ``amount`` seconds."""
+    out = beats.copy()
+    k = np.flatnonzero(mask)
+    out[k] += amount * np.where(np.arange(len(k)) % 2 == 0, 1.0, -1.0)
+    return out
+
+
+def test_irregular_b_lead_in_falls_back(track_factory, monkeypatch):
+    """B's beats jitter +-15 % IBI everywhere before the landing: not a constant-tempo
+    lead-in at any L, so the render takes the fallback path."""
+    a, b = _pair(track_factory, a_kw=dict(bpm=122.0, n_bars=40))
+    landing = b.entries[0].time
+    b.beats = _jitter(b.beats, b.beats < landing - 1e-6, 0.0375)
+    ctx = PairContext.build(a, b)
+    assert ctx.beatmatched
+    calls = _capture_stretch(monkeypatch)
+    res = render_window(make_recipe(length_bars=16), ctx)
+    assert not res.beatmatched
+    assert res.length_bars == render_mod.FALLBACK_BARS
+    assert calls == []
+
+
+def test_irregular_lead_in_far_from_the_landing_shortens_l(track_factory, monkeypatch):
+    """B's beats are irregular only more than 8 bars before the landing: L = 16 is not a
+    constant-tempo span, L = 8 is -- the next smaller L is used, still beat-matched."""
+    a, b = _pair(track_factory, a_kw=dict(bpm=122.0, n_bars=40))
+    landing = b.entries[0].time  # 32 s, 2 s bars
+    b.beats = _jitter(b.beats, b.beats < landing - 16.0 - 0.1, 0.06)
+    ctx = PairContext.build(a, b)
+    rec = make_recipe(length_bars=16)
+    res = render_window(rec, ctx)
+    assert res.beatmatched
+    assert res.length_bars == 8
+    assert render_mod.window_length(rec, a, b) == 8
+
+
+def test_length_chosen_with_the_local_bar(track_factory):
+    """B's global tempo says 121 BPM (16 bars = 31.7 s fit before a 32.34 s landing) but
+    its lead-in really plays at 117.6 BPM (16 bars = 32.64 s): L = 16 would start before
+    B's beginning, so L = 8 is used."""
+    a = track_factory(name="a", bpm=122.0, n_bars=40)
+    b = track_factory(name="b", bpm=60.0 / 0.51, n_bars=32, entries=(16,))
+    b.bpm = 121.0
+    b.beats = b.beats[1:] - 0.3
+    b.downbeats = b.downbeats[1:] - 0.3
+    from dataclasses import replace
+    b.entries = [replace(b.entries[0], bar=15, time=float(b.downbeats[15]))]
+    assert b.downbeats[15] == pytest.approx(32.34)
+    res = render_window(make_recipe(length_bars=16), PairContext.build(a, b))
+    assert res.beatmatched
+    assert res.length_bars == 8
+    assert res.b_start_s >= 0.0
 
 
 def test_anchor_jitter_is_absorbed_by_the_local_beat_line(track_factory, monkeypatch):
@@ -663,3 +719,49 @@ def test_anchor_jitter_is_absorbed_by_the_local_beat_line(track_factory, monkeyp
     off = np.array([p - b_win[np.argmin(np.abs(b_win - p))] for p in a_out]) / SR
     assert len(off) >= 28
     assert np.max(np.abs(off)) <= 0.012, np.round(off * 1000)
+
+
+def test_grid_offsets_reported(track_factory):
+    """The render measures A's beats mapped into the window against B's beats: a clean
+    quantised pair is a few ms off; the fallback path reports NaN (not beat-matched)."""
+    a, b, _a_true, _b_true = _quantised_pair(track_factory)
+    res = render_window(make_recipe(length_bars=16), PairContext.build(a, b))
+    assert res.beatmatched
+    assert 0.0 <= res.grid_offset_ms <= 12.0
+    assert res.grid_offset_ms <= res.grid_offset_p90_ms <= 25.0
+    a2 = track_factory(name="a2", bpm=85.7)
+    b2 = track_factory(name="b2", bpm=142.9, n_bars=40)
+    fb = render_window(make_recipe(length_bars=4), PairContext.build(a2, b2))
+    assert not fb.beatmatched
+    assert np.isnan(fb.grid_offset_ms) and np.isnan(fb.grid_offset_p90_ms)
+
+
+def test_grid_offsets_see_a_misaligned_anchor(track_factory, monkeypatch):
+    """A's source start 120 ms late (simulated by moving a_shift): the measured offsets
+    show it (median ~120 ms)."""
+    a, b, _a_true, _b_true = _quantised_pair(track_factory)
+    orig = render_mod.plan_spans
+
+    def late(*args, **kw):
+        from dataclasses import replace
+        sp = orig(*args, **kw)
+        return replace(sp, a_shift=sp.a_shift + 0.12)
+
+    monkeypatch.setattr(render_mod, "plan_spans", late)
+    res = render_window(make_recipe(length_bars=8), PairContext.build(a, b))
+    assert res.grid_offset_ms == pytest.approx(120.0 / 1.0116, abs=15.0)
+
+
+def test_double_time_tracked_span_is_regular(track_factory, monkeypatch):
+    """092548-like: beat_this tracks A's source span double-time (extra beats halfway).
+    That is still a constant-tempo span: beat-matched, A's span is L bars at A's tempo."""
+    a, b = _pair(track_factory, a_kw=dict(bpm=125.0, n_bars=40))
+    i = a.exits[0].bar
+    after = a.beats[a.beats >= a.downbeats[i] - 1e-6]
+    a.beats = np.sort(np.concatenate([a.beats, after[:-1] + 0.24]))
+    ctx = PairContext.build(a, b)
+    calls = _capture_stretch(monkeypatch)
+    res = render_window(make_recipe(length_bars=8), ctx)
+    assert res.beatmatched and res.length_bars == 8
+    n_src, n_out = calls[0]
+    assert n_src / n_out == pytest.approx(ctx.ratio, abs=1e-3)

@@ -64,18 +64,26 @@ FIXED_COLS = ["pair", "a_path", "b_path", "a_name", "b_name", "bpm_a", "bpm_b",
               "camelot_a", "camelot_b", "grid_a", "grid_b", "beatmatched", "length_bars",
               "key_shift", "a_exit", "b_landing", "out_start"]
 TAIL_COLS = ["flag", "elapsed_s", "error"]
-GRID_CHECK_ALIGNMENT = 0.5  # beat-matched but A's hits miss B's downbeats: suspect the grid
+GRID_CHECK_MEDIAN_MS = 30.0  # beat-matched but A's beats this far off B's: suspect the grid
+GRID_CHECK_P90_MS = 50.0
 GRID_FLAG = "CHECK GRID"
 
 
+def _num(value) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return float("nan")
+
+
 def grid_flag(row: dict) -> str:
-    """Tripwire: a beat-matched pair whose beat_alignment is poor probably has a bad grid."""
+    """Tripwire: a beat-matched render whose A beats (mapped into the window) sit far from
+    B's beats -- median > GRID_CHECK_MEDIAN_MS or p90 > GRID_CHECK_P90_MS -- probably has a
+    bad grid. NaN / missing offsets (not measurable) never flag."""
     if str(row.get("beatmatched")) != "True":
         return ""
-    try:
-        return GRID_FLAG if float(row.get("beat_alignment", "")) < GRID_CHECK_ALIGNMENT else ""
-    except (TypeError, ValueError):
-        return ""
+    med, p90 = _num(row.get("grid_offset_ms")), _num(row.get("grid_offset_p90_ms"))
+    return GRID_FLAG if med > GRID_CHECK_MEDIAN_MS or p90 > GRID_CHECK_P90_MS else ""
 
 
 def run_pair(idx, a, b, stitch_fn, manifest, n_samples, seed, out_dir, previews_only,
@@ -101,6 +109,9 @@ def run_pair(idx, a, b, stitch_fn, manifest, n_samples, seed, out_dir, previews_
                    beatmatched=res.beatmatched, length_bars=res.length_bars,
                    key_shift=res.recipe.key_shift, a_exit=_mmss(res.a_exit_s),
                    b_landing=_mmss(res.b_landing_s), out_start=_mmss(res.out_start_s))
+        markers = getattr(res, "markers", None) or {}
+        for k in ("grid_offset_ms", "grid_offset_p90_ms"):
+            row[k] = f"{_num(markers.get(k)):.1f}"
         for k, v in res.metrics.items():
             try:
                 row[k] = f"{float(v):.4f}"
@@ -123,20 +134,22 @@ def write_summary(rows: list[dict], out_dir) -> None:
         w.writerows(rows)
     lines = ["# Batch stitch summary", "",
              "Listening: jump to `out_start` in each full file, or play the `_preview` file.",
-             f"`{GRID_FLAG}`: beat-matched but beat_alignment < {GRID_CHECK_ALIGNMENT} "
+             f"`{GRID_FLAG}`: beat-matched but A's beats are off B's beats by a median "
+             f"> {GRID_CHECK_MEDIAN_MS:.0f} ms or p90 > {GRID_CHECK_P90_MS:.0f} ms "
              "(suspect beat grid).", "",
              "| pair | A -> B | bpm | keys | beatmatched | L | shift | final_reward | out_start "
-             "| flag |",
-             "|---|---|---|---|---|---|---|---|---|---|"]
+             "| grid offset ms (median / p90) | flag |",
+             "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         name = f"{Path(r['a_path']).stem} -> {Path(r['b_path']).stem}"
         if r.get("error"):
-            lines.append(f"| {r['pair']:02d} | {name} | FAILED: {r['error']} | | | | | | | |")
+            lines.append(f"| {r['pair']:02d} | {name} | FAILED: {r['error']} | | | | | | | | |")
             continue
         lines.append(f"| {r['pair']:02d} | {name} | {r['bpm_a']} / {r['bpm_b']} | "
                      f"{r['camelot_a']} / {r['camelot_b']} | {r['beatmatched']} | "
                      f"{r['length_bars']} | {r['key_shift']} | {r.get('final_reward', '')} | "
-                     f"{r['out_start']} | {r['flag']} |")
+                     f"{r['out_start']} | {r.get('grid_offset_ms', '')} / "
+                     f"{r.get('grid_offset_p90_ms', '')} | {r['flag']} |")
     (out_dir / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

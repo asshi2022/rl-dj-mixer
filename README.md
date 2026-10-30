@@ -50,7 +50,7 @@ venv/Scripts/python.exe -m highlights_detector.rl_dj.stitch A.mp3 B.mp3 -o out.w
 output goes to `cache/stitch/<A>__<B>.wav`.
 
 Batch of stitches for listening checkpoints (full files + previews + `summary.csv` /
-`summary.md`; rows marked `CHECK GRID` are beat-matched pairs with poor beat alignment):
+`summary.md`; rows marked `CHECK GRID` are beat-matched pairs whose A beats land more than 30 ms (median) or 50 ms (p90) off B's beats):
 
 ```bash
 venv/Scripts/python.exe scripts/batch_stitch.py --tracks data/fma/tracks --pairs 8 [--previews-only]

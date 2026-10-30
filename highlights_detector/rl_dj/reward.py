@@ -120,6 +120,7 @@ ONSET_HOP = 256
 ONSET_PEAK_FRAC = 0.1  # onset-envelope local maxima above this fraction of the max are hits
 HIT_FRAC = 0.5  # a real hit is at least half of A's median onset peak
 EDGE_N = FRAME  # downbeats closer than this to the window start are not measured
+ALIGN_MIN_DOWNBEATS = 4  # fewer measurable downbeats: beat_alignment is NaN (not measurable)
 
 
 # --------------------------------------------------------------------------- helpers
@@ -301,13 +302,14 @@ def _harmonic_clash(a, b, mix_r, sr, beat_s, tau_s):
 
 
 def _beat_alignment(a_sum, sr, downbeats_n, bar_n):
-    """Mean over B's downbeats of how close A's strongest nearby onset is to the downbeat."""
+    """Mean over B's downbeats of how close A's strongest nearby onset is to the downbeat;
+    NaN (not measurable) with fewer than ALIGN_MIN_DOWNBEATS measurable downbeats."""
     if len(downbeats_n) == 0 or len(a_sum) < FRAME:
-        return 0.0
+        return float("nan")
     env = librosa.onset.onset_strength(y=a_sum, sr=sr, hop_length=ONSET_HOP)
     top = float(env.max(initial=0.0))
     if top < EPS:
-        return 0.0  # A has no onsets at all: not measurable
+        return float("nan")  # A has no onsets at all: not measurable
     # A's typical hit strength: median height of its onset peaks
     inner = env[1:-1]
     peaks = inner[(inner >= env[:-2]) & (inner > env[2:]) & (inner >= ONSET_PEAK_FRAC * top)]
@@ -323,7 +325,7 @@ def _beat_alignment(a_sum, sr, downbeats_n, bar_n):
         if wide < hit:
             continue  # no A hit within half a beat (faded out / no drums): not measurable
         vals.append(float(env[max(0, f - tol):f + tol + 1].max(initial=0.0)) / wide)
-    return float(np.mean(vals)) if vals else 0.0
+    return float(np.mean(vals)) if len(vals) >= ALIGN_MIN_DOWNBEATS else float("nan")
 
 
 def _window_downbeats(result, b) -> np.ndarray:
@@ -384,6 +386,7 @@ def evaluate(result, recipe, ctx) -> dict:
         "exit_score": float(a.exits[recipe.exit_choice].score),
         "key_shift_cost": float(abs(recipe.key_shift)),
     }
+    # a NaN metric (not measurable, e.g. beat_alignment) contributes nothing
     m["final_reward"] = float(sum((-1.0 if k in PENALTIES else 1.0) * wt * m[k]
-                                  for k, wt in WEIGHTS.items()))
+                                  for k, wt in WEIGHTS.items() if np.isfinite(m[k])))
     return m

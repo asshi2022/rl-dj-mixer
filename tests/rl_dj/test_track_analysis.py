@@ -482,3 +482,66 @@ def test_downbeat_phase_left_when_no_recent_downbeat_supports_it():
     idx = list(range(0, 37, 4)) + tail
     expected = list(range(0, 41, 4)) + list(range(42, 100, 4))
     np.testing.assert_array_equal(regularise_downbeats(beats, beats[idx]), beats[expected])
+
+
+# --------------------------------------------------------------------------- virtual beat index
+# beat_this tracks some stretches at half rate (wet_shoes: 105 IBIs of 2x the median). Each
+# tracked beat there spans two beats of the track's tempo: bar lines count virtual beats.
+
+
+def test_half_rate_intro_keeps_bars_at_the_track_tempo():
+    """24 half-rate tracked beats (1.0 s apart; tracker downbeats every 4 tracked beats),
+    then normal 0.5 s beats: no bar shorter than 2 tracked beats, and every tracker
+    downbeat is a regularised downbeat (the normal part equals the tracker's)."""
+    from highlights_detector.rl_dj.track_analysis import regularise_downbeats
+
+    intro = np.arange(24) * 1.0
+    main = 24.0 + np.arange(80) * 0.5
+    beats = np.concatenate([intro, main])
+    raw = np.concatenate([intro[::4], main[::4]])
+    got = regularise_downbeats(beats, raw)
+    idx = np.array([int(np.argmin(np.abs(beats - t))) for t in got])
+    assert np.min(np.diff(idx)) >= 2
+    assert set(np.round(raw, 6)) <= set(np.round(got, 6))
+    np.testing.assert_array_equal(got[got >= 24.0], main[::4])
+    # the intro's bars are 2 s long (4 beats at the track tempo), not 1 tracked beat each
+    assert np.allclose(np.diff(got[got < 24.0]), 2.0)
+
+
+def test_half_rate_stretches_keep_bar_count_sane():
+    """wet_shoes-like grid: 143 BPM, alternating 16-beat normal and half-rate stretches;
+    the number of bars stays duration / bar length within 15 %."""
+    from highlights_detector.rl_dj.track_analysis import regularise_downbeats
+
+    ibi = 60.0 / 143.0
+    true = np.arange(0, 600) * ibi
+    keep = np.ones(len(true), bool)
+    for start in range(16, 600, 32):  # every other 16-beat stretch tracked at half rate
+        keep[start + 1:start + 16:2] = False
+    beats = true[keep]
+    raw = true[::4][np.isin(np.round(true[::4], 9), np.round(beats, 9))]
+    got = regularise_downbeats(beats, raw)
+    expected = (true[-1] - true[0]) / (4 * ibi)
+    assert abs(len(got) / expected - 1.0) <= 0.15, (len(got), expected)
+
+
+def test_large_gap_still_splits_segments():
+    """A gap of more than 4x the median IBI (a break) starts an independent segment."""
+    from highlights_detector.rl_dj.track_analysis import regularise_downbeats
+
+    first = np.arange(40) * 0.5
+    second = 25.3 + np.arange(40) * 0.5  # 5.8 s break, not a whole number of beats
+    beats = np.concatenate([first, second])
+    raw = np.concatenate([first[1::4], second[2::4]])
+    np.testing.assert_array_equal(regularise_downbeats(beats, raw), raw)
+
+
+def test_segment_start_waits_for_a_majority():
+    """First four tracker downbeats on four different phases: the start phase is the
+    first one that gets a second vote (2), not the first one seen."""
+    from highlights_detector.rl_dj.track_analysis import regularise_downbeats
+
+    beats = np.arange(100) * 0.5
+    idx = [1, 4, 11, 14, 18, 22, 26, 30] + list(range(34, 100, 4))
+    expected = list(range(2, 100, 4))
+    np.testing.assert_array_equal(regularise_downbeats(beats, beats[idx]), beats[expected])

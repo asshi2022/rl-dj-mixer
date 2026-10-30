@@ -215,6 +215,8 @@ def _assemble(res: RenderResult, ctx: PairContext, key_shift: int, span: str,
         "out_start_s": out_start / sr, "out_landing_s": (out_start + wn) / sr,
         "sr": sr, "span": span, "key_shift": int(key_shift),
         "beatmatched": bool(res.beatmatched), "stretch": float(res.stretch),
+        "grid_offset_ms": float(res.grid_offset_ms),
+        "grid_offset_p90_ms": float(res.grid_offset_p90_ms),
         "length_bars": int(res.length_bars),
         "gain_a": gain_a, "gain_b": gain_b, **limit_stats,
     }
@@ -337,6 +339,8 @@ def main(argv=None) -> StitchResult:
     print(f"length_bars   {res.length_bars}")
     print(f"beatmatched   {res.beatmatched} (A stretch x{res.markers.get('stretch', 1.0):.4f})")
     print(f"key_shift     {res.recipe.key_shift} (pitch enabled: {res.pitch_enabled})")
+    print(f"grid offset   median {res.markers.get('grid_offset_ms', float('nan')):.1f} ms, "
+          f"p90 {res.markers.get('grid_offset_p90_ms', float('nan')):.1f} ms")
     m = res.markers
     print(f"level match   A x{m['gain_a']:.3f}, B x{m['gain_b']:.3f}")
     print(f"limiter       raw peak {m['raw_peak']:.3f} at {_mmss(m['raw_peak_s'])}, "

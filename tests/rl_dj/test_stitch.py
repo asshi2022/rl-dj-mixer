@@ -513,3 +513,10 @@ def test_gain_match_span_is_the_renders_source_span(track_factory, monkeypatch):
     assert m["stretch"] == 1.0
     (s0, s1), = [(s0, s1) for is_a, s0, s1 in spans if is_a]
     assert round((s1 - s0) * FINAL_SR) == res.window_n == res.a_src_n
+
+
+def test_markers_carry_grid_offsets(track_factory):
+    a, b = _pair(track_factory, a_bpm=125.0)
+    _audio, m = render_stitch(make_recipe(length_bars=4), a, b)
+    assert m["beatmatched"]
+    assert 0.0 <= m["grid_offset_ms"] <= m["grid_offset_p90_ms"] <= 5.0

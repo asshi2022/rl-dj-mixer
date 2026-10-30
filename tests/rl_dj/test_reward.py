@@ -76,7 +76,9 @@ def _pair_result(n=int(4 * BAR_N)):
 def test_keys_exact():
     m = evaluate(_pair_result(), make_recipe(), _ctx())
     assert set(m) == KEYS
-    assert all(isinstance(v, float) and np.isfinite(v) for v in m.values())
+    # beat_alignment may be NaN (not measurable: these tones have no onsets); all else finite
+    assert all(isinstance(v, float) and (np.isfinite(v) or k == "beat_alignment")
+               for k, v in m.items())
     assert set(WEIGHTS) == KEYS - {"final_reward"}
     assert WEIGHTS["beat_alignment"] == 0.0
 
@@ -84,7 +86,8 @@ def test_keys_exact():
 def test_final_reward_is_weighted_sum():
     m = evaluate(_pair_result(), make_recipe(), _ctx())
     total = sum((-1.0 if k in reward_mod.PENALTIES else 1.0) * w * m[k]
-                for k, w in WEIGHTS.items())
+                for k, w in WEIGHTS.items() if np.isfinite(m[k]))  # NaN: not measurable
+    assert np.isfinite(m["final_reward"])
     assert m["final_reward"] == pytest.approx(total)
 
 
@@ -332,7 +335,7 @@ def test_stereo_result_evaluates():
                         b_lanes={k: st(v) for k, v in res.b_lanes.items()}, sr=SR,
                         window_n=res.window_n, post_n=0, bar_n=BAR_N)
     m = evaluate(res2, make_recipe(), _ctx())
-    assert all(np.isfinite(v) for v in m.values())
+    assert all(np.isfinite(v) or k == "beat_alignment" for k, v in m.items())
 
 
 def test_loudness_score_without_pyloudnorm(monkeypatch):
@@ -383,7 +386,8 @@ def test_beat_alignment_measured_not_assumed_on_fallback(track_factory):
     assert not ctx.beatmatched
     recipe = make_recipe(length_bars=4)
     m = evaluate(render_window(recipe, ctx), recipe, ctx)
-    assert m["beat_alignment"] < 0.5
+    # the 4-bar fallback window has < 4 measurable downbeats: NaN (never assumed good)
+    assert np.isnan(m["beat_alignment"]) or m["beat_alignment"] < 0.5
 
 
 def test_overlap_penalty_independent_of_level():
@@ -439,3 +443,21 @@ def test_mid_window_dip_lowers_reward():
 def test_energy_score_independent_of_level():
     sig = _ramp_signal(0.4)
     assert _energy_score(sig, SR) == pytest.approx(_energy_score(0.05 * sig, SR), rel=1e-3)
+
+
+def test_beat_alignment_nan_when_too_few_downbeats_measurable():
+    """A without onsets (or < 4 measurable downbeats): beat_alignment is NaN (not
+    measurable), and final_reward stays finite (NaN contributes nothing)."""
+    n = int(8 * BAR_N)
+    a, b = _silent_lanes(n), _silent_lanes(n)
+    a["other"] = _tone(300, n, 0.1)  # steady tone: no onsets near B's downbeats
+    m = evaluate(_result(a, b, n), make_recipe(), _ctx())
+    assert np.isnan(m["beat_alignment"])
+    assert np.isfinite(m["final_reward"])
+    # only 2 downbeats with an A hit near them: still not measurable
+    beat_s = BAR_N / SR / 4
+    a["drums"] = _clicks(np.array([2 * BAR_N / SR, 4 * BAR_N / SR]), n)
+    a["other"] = _quiet(n)
+    m = evaluate(_result(a, b, n), make_recipe(), _ctx())
+    assert np.isnan(m["beat_alignment"]) and np.isfinite(m["final_reward"])
+    assert beat_s > 0
