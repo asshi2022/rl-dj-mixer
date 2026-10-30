@@ -492,3 +492,24 @@ def test_stitch_tracks_preview_span_skips_full_render(track_factory, monkeypatch
     res = stitch_mod.stitch_tracks(a.path, b.path, n_samples=2, seed=0, span="preview")
     assert spans == ["preview"]
     assert res.markers["span"] == "preview"
+
+
+def test_gain_match_span_is_the_renders_source_span(track_factory, monkeypatch):
+    """A's level is matched over the A samples the window actually used: here the render
+    falls back (actual local stretch 1.09 > MAX_STRETCH although the global ratio 1.07 is
+    beat-matchable), so A's span is the window itself, not window_n * ctx.ratio."""
+    a = track_factory(name="a", bpm=110.0, n_bars=40)
+    a.bpm = 112.15
+    b = track_factory(name="b", freqs=B_FREQS)
+    spans = []
+    orig = stitch_mod.load_lanes
+    monkeypatch.setattr(stitch_mod, "load_lanes",
+                        lambda t, sr, mono, s0=None, s1=None:
+                        (spans.append((t is a, s0, s1)), orig(t, sr, mono, s0, s1))[1])
+    recipe = make_recipe(length_bars=8)
+    _audio, m = render_stitch(recipe, a, b)
+    res = _final_window(recipe, a, b)
+    assert not res.beatmatched and not m["beatmatched"]
+    assert m["stretch"] == 1.0
+    (s0, s1), = [(s0, s1) for is_a, s0, s1 in spans if is_a]
+    assert round((s1 - s0) * FINAL_SR) == res.window_n == res.a_src_n

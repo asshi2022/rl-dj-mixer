@@ -26,7 +26,7 @@ import numpy as np
 from .optimizer import search
 from .pitch import pitch_available, pitch_shift
 from .recipe import Recipe
-from .render import PairContext, RenderResult, bar_seconds, render_window, source_length
+from .render import PairContext, RenderResult, bar_seconds, render_window
 from .track_analysis import (
     CACHE_ROOT, SEARCH_SR, TrackAnalysis, analyze_track, load_lanes, load_mix,
 )
@@ -179,8 +179,8 @@ def _assemble(res: RenderResult, ctx: PairContext, key_shift: int, span: str,
         a_from, b_to = 0, len_b
     xf = int(round(SEAM_S * sr))
 
-    # A's window source span in A (the window's bars at A's tempo), as render_window used it
-    src_n = source_length(ctx, wn) if res.beatmatched else wn
+    # A's window source span in A (the samples render_window stretched onto the window)
+    src_n = res.a_src_n or wn
     # A's original up to the exit, plus what plays under the first seam / sets the level
     xa = min(xf, wn)
     a_n = max(xa, src_n)
@@ -214,7 +214,8 @@ def _assemble(res: RenderResult, ctx: PairContext, key_shift: int, span: str,
         "a_exit_s": float(res.a_start_s), "b_landing_s": float(res.b_landing_s),
         "out_start_s": out_start / sr, "out_landing_s": (out_start + wn) / sr,
         "sr": sr, "span": span, "key_shift": int(key_shift),
-        "beatmatched": bool(res.beatmatched), "length_bars": int(res.length_bars),
+        "beatmatched": bool(res.beatmatched), "stretch": float(res.stretch),
+        "length_bars": int(res.length_bars),
         "gain_a": gain_a, "gain_b": gain_b, **limit_stats,
     }
     return audio, markers
@@ -334,7 +335,7 @@ def main(argv=None) -> StitchResult:
     print(f"out start     {_mmss(res.out_start_s)}")
     print(f"out landing   {_mmss(res.out_landing_s)}")
     print(f"length_bars   {res.length_bars}")
-    print(f"beatmatched   {res.beatmatched}")
+    print(f"beatmatched   {res.beatmatched} (A stretch x{res.markers.get('stretch', 1.0):.4f})")
     print(f"key_shift     {res.recipe.key_shift} (pitch enabled: {res.pitch_enabled})")
     m = res.markers
     print(f"level match   A x{m['gain_a']:.3f}, B x{m['gain_b']:.3f}")

@@ -417,3 +417,68 @@ def test_zone_fallback_exits_are_labelled_zone():
     cues = _exits(np.array([3]), downbeats, 40.0, np.zeros(20))  # no phrase bar in the zone
     assert cues and {c.source for c in cues} == {"zone"}
     assert {c.bar for c in cues} == set(range(12, 17))
+
+
+# --------------------------------------------------------------------------- per-segment phase
+# One phase for the whole track put anchors 1-3 beats off the bar line on tracks whose
+# beat_this downbeats change phase (missed/extra beat, section change).
+
+
+def test_downbeat_phase_follows_tracker_after_missed_beat():
+    """The beat list misses beat 43 (an off-beat): bar lines after it sit one list index
+    earlier, so the global majority phase put every later downbeat one beat late."""
+    from highlights_detector.rl_dj.track_analysis import regularise_downbeats
+
+    true = np.arange(80) * 0.5
+    raw = true[1::4]  # beat_this downbeats, true bar lines
+    beats = np.delete(true, 43)
+    np.testing.assert_array_equal(regularise_downbeats(beats, raw), raw)
+
+
+def test_downbeat_phase_switches_only_after_three_agreeing_downbeats():
+    """No beat gap: the tracker's bar line moves by 2 beats at beat 42 (section change).
+    One stray downbeat (beat 21) and two consecutive ones on another phase (23, 27) do not
+    switch the phase; the run from beat 42 does."""
+    from highlights_detector.rl_dj.track_analysis import regularise_downbeats
+
+    beats = np.arange(100) * 0.5
+    idx = [0, 4, 8, 12, 16, 21, 23, 27, 32, 36, 40] + list(range(42, 100, 4))
+    expected = list(range(0, 41, 4)) + list(range(42, 100, 4))
+    np.testing.assert_array_equal(regularise_downbeats(beats, beats[idx]), beats[expected])
+
+
+def test_downbeat_phase_after_extra_beat_absorbs_the_short_bar():
+    """An extra (spurious) beat in the list shifts later bar lines one index late; the bar
+    before the switch absorbs it (5 beats) instead of leaving a 1-beat bar."""
+    from highlights_detector.rl_dj.track_analysis import regularise_downbeats
+
+    true = np.arange(80) * 0.5
+    raw = true[2::4]
+    beats = np.sort(np.append(true, 20.25))  # extra beat between beats 40 and 41
+    np.testing.assert_array_equal(regularise_downbeats(beats, raw), raw)
+
+
+def test_downbeat_phase_of_an_ambiguous_intro_comes_from_its_own_downbeats():
+    """039658-like: the tracker marks every 2nd beat in the intro (phases 1 and 3
+    alternate, no 3 agree in a row), then settles on phase 0 at beat 36. The intro takes
+    the majority of its first downbeats (1), not the phase of a later section."""
+    from highlights_detector.rl_dj.track_analysis import regularise_downbeats
+
+    beats = np.arange(100) * 0.5
+    idx = [0] + list(range(1, 34, 2)) + list(range(36, 100, 4))
+    expected = list(range(1, 34, 4)) + list(range(36, 100, 4))
+    np.testing.assert_array_equal(regularise_downbeats(beats, beats[idx]), beats[expected])
+
+
+def test_downbeat_phase_left_when_no_recent_downbeat_supports_it():
+    """After beat 36 the tracker wobbles between phases 2 and 3 (never 3 in a row) and
+    never marks phase 0 again: four downbeats without support move the phase to the
+    earliest majority of those four (2), from its first downbeat there (42). The old
+    phase runs up to the switch (a 2-beat bar 40 -> 42)."""
+    from highlights_detector.rl_dj.track_analysis import regularise_downbeats
+
+    beats = np.arange(100) * 0.5
+    tail = [k for start in range(42, 100, 8) for k in (start, start + 5) if k < 100]
+    idx = list(range(0, 37, 4)) + tail
+    expected = list(range(0, 41, 4)) + list(range(42, 100, 4))
+    np.testing.assert_array_equal(regularise_downbeats(beats, beats[idx]), beats[expected])

@@ -520,3 +520,146 @@ def test_lead_in_shorter_than_four_bars_is_zero_padded(track_factory, monkeypatc
         # after the pad it is B from its very first sample
         np.testing.assert_array_equal(res.b_lanes[lane][res.window_n - 100:res.window_n],
                                       ctx.b_lanes[lane][round(6.0 * SR) - 100:round(6.0 * SR)])
+
+
+# --------------------------------------------------------------------------- local, precise tempo
+# Real grids come from beat_this's 20 ms frames: the spans must use a precise local tempo
+# (least-squares over the window's beats), not 60 / median(IBI).
+
+FRAME_S = 0.02
+
+
+def _quantise_grid(t, offset=0.0):
+    """Beat/downbeat times as beat_this reports them (20 ms frames); bpm from those beats."""
+    from dataclasses import replace
+
+    from highlights_detector.rl_dj.beatgrid import _bpm_from_beats
+
+    true_beats = t.beats.copy()
+    t.beats = np.round((t.beats + offset) / FRAME_S) * FRAME_S - offset
+    t.downbeats = np.round((t.downbeats + offset) / FRAME_S) * FRAME_S - offset
+    t.bpm = _bpm_from_beats(t.beats)
+    t.entries = [replace(c, time=float(t.downbeats[c.bar])) for c in t.entries]
+    t.exits = [replace(c, time=float(t.downbeats[c.bar])) for c in t.exits]
+    return true_beats
+
+
+def _quantised_pair(track_factory, sr=SR):
+    a = track_factory(name="a", sr=sr, bpm=86.0, clicks=True, n_bars=48, exits=(24,))
+    b = track_factory(name="b", sr=sr, bpm=87.0, n_bars=48, entries=(24,),
+                      freqs={"vocals": 330.0, "drums": 98.0, "bass": 70.0, "other": 440.0})
+    return a, b, _quantise_grid(a, 0.007), _quantise_grid(b, 0.013)
+
+
+def test_quantised_grids_put_a_beats_on_b_beats_across_16_bars(track_factory, monkeypatch):
+    """True tempos 86 -> 87 BPM, grids on 20 ms frames: every A beat mapped through the
+    render's spans lands within 25 ms of a true B beat over the whole 16-bar window."""
+    a, b, a_true, b_true = _quantised_pair(track_factory)
+    ctx = PairContext.build(a, b)
+    assert ctx.beatmatched
+    calls = _capture_stretch(monkeypatch)
+    res = render_window(make_recipe(length_bars=16), ctx)
+    assert res.length_bars == 16 and res.beatmatched
+    n_src, n_out = calls[0]
+    assert n_out == res.window_n
+    src = (a_true - res.a_start_s) * SR
+    a_out = src[(src > -0.05 * SR) & (src < n_src - 0.05 * SR)] * n_out / n_src
+    b_win = (b_true - res.b_start_s) * SR
+    off = np.array([p - b_win[np.argmin(np.abs(b_win - p))] for p in a_out]) / SR
+    assert len(off) >= 60
+    assert np.max(np.abs(off)) <= 0.025, np.round(off * 1000)
+    assert res.a_src_n == n_src
+    assert res.stretch == pytest.approx(n_src / n_out, abs=1e-4)
+
+
+@needs_rb
+def test_quantised_grids_keep_rendered_a_clicks_on_b_beats(track_factory):
+    """The same pair rendered at final quality: A's clicks within 25 ms of B's true beats."""
+    a, b, _a_true, b_true = _quantised_pair(track_factory)
+    ctx = PairContext.build(a, b, quality="final")
+    res = render_window(make_recipe(length_bars=16, a=flat_lane(fade=(0.875, 1.0))), ctx)
+    assert res.length_bars == 16
+    e = np.square(res.a_lanes["drums"][: res.window_n].astype(np.float64))
+    beat_n = SR * 60.0 / 87.0
+    half = int(beat_n / 4)
+    b_win = (b_true - res.b_start_s) * SR
+    b_win = b_win[(b_win > half) & (b_win < 0.85 * res.window_n)]
+    assert len(b_win) >= 50
+    for c in b_win:
+        c = int(round(c))
+        seg = e[c - half:c + half]
+        assert seg.sum() > 0, c
+        centroid = c - half + float(np.sum(np.arange(len(seg)) * seg) / seg.sum())
+        assert abs(centroid - c) <= 0.025 * SR, (c / SR, (centroid - c) / SR)
+
+
+def test_render_falls_back_when_local_stretch_exceeds_max(track_factory, monkeypatch):
+    """Global tempos 112.15 -> 120 BPM (ratio 1.07) are beat-matchable, but A really plays
+    at 110 BPM around the exit (1.9 % off its global tempo, so the local tempo is used):
+    the actual factor 1.091 > 1 + MAX_STRETCH -> this render takes the fallback path."""
+    a, b = _pair(track_factory, a_kw=dict(bpm=110.0, n_bars=40))
+    a.bpm = 112.15
+    ctx = PairContext.build(a, b)
+    assert ctx.beatmatched  # the global pre-check (prescore / UI) still says beat-matchable
+    calls = _capture_stretch(monkeypatch)
+    rec = make_recipe(length_bars=8)
+    res = render_window(rec, ctx)
+    assert not res.beatmatched
+    assert res.length_bars == render_mod.FALLBACK_BARS
+    assert render_mod.window_length(rec, a, b) == res.length_bars
+    assert calls == []  # A is unstretched
+    assert res.a_src_n == res.window_n
+    assert res.stretch == 1.0
+
+
+def test_vocal_rule_uses_the_actual_stretch(track_factory):
+    """Global ratio 1.02 (vocal allowed) but A's local tempo gives an actual 4 % stretch."""
+    a = track_factory(name="a", bpm=98.0, n_bars=40)
+    a.bpm = 100.0
+    b = track_factory(name="b", bpm=102.0, n_bars=40, freqs={"vocals": 330.0})
+    ctx = PairContext.build(a, b)
+    assert abs(ctx.ratio - 1) <= render_mod.VOCAL_STRETCH_LIMIT
+    res = render_window(make_recipe(length_bars=4, a=flat_lane(fade=(0.0, 1.0))), ctx)
+    assert res.beatmatched
+    assert res.stretch == pytest.approx(102.0 / 98.0, abs=1e-3)
+    one_bar = res.window_n // res.length_bars
+    assert np.max(np.abs(res.a_lanes["vocals"][one_bar + 2:])) == 0.0
+
+
+def test_local_tempo_ignored_when_far_from_global(track_factory, monkeypatch):
+    """A local tempo more than 3 % off the global one (e.g. a half-time section misread)
+    is not trusted: the span falls back to the global tempo."""
+    a, b = _pair(track_factory, a_kw=dict(bpm=125.0, n_bars=40))
+    i = a.exits[0].bar
+    after = a.beats >= a.downbeats[i] - 1e-6
+    a.beats = np.concatenate([a.beats[~after], a.downbeats[i] + (a.beats[after] - a.downbeats[i]) * 1.05])
+    ctx = PairContext.build(a, b)
+    calls = _capture_stretch(monkeypatch)
+    render_window(make_recipe(length_bars=4), ctx)
+    n_src, n_out = calls[0]
+    assert n_src / n_out == pytest.approx(ctx.ratio, abs=1e-3)
+
+
+def test_anchor_jitter_is_absorbed_by_the_local_beat_line(track_factory, monkeypatch):
+    """beat_this puts B's landing downbeat one frame (20 ms) early and A's exit downbeat one
+    frame late, on top of the 20 ms quantisation: A's source start is taken from the local
+    least-squares beat lines, so A's beats still fall within 12 ms of B's true beats."""
+    a, b, a_true, b_true = _quantised_pair(track_factory)
+    k_b = int(np.argmin(np.abs(b.beats - b.downbeats[24])))
+    k_a = int(np.argmin(np.abs(a.beats - a.downbeats[24])))
+    b.beats[k_b] -= FRAME_S
+    b.downbeats[24] -= FRAME_S
+    a.beats[k_a] += FRAME_S
+    a.downbeats[24] += FRAME_S
+    ctx = PairContext.build(a, b)
+    calls = _capture_stretch(monkeypatch)
+    res = render_window(make_recipe(length_bars=8), ctx)
+    assert res.beatmatched
+    assert res.b_landing_s == pytest.approx(b.downbeats[24], abs=1 / SR)  # B's anchor stays
+    n_src, n_out = calls[0]
+    src = (a_true - res.a_start_s) * SR
+    a_out = src[(src > -0.05 * SR) & (src < n_src - 0.05 * SR)] * n_out / n_src
+    b_win = (b_true - res.b_start_s) * SR
+    off = np.array([p - b_win[np.argmin(np.abs(b_win - p))] for p in a_out]) / SR
+    assert len(off) >= 28
+    assert np.max(np.abs(off)) <= 0.012, np.round(off * 1000)

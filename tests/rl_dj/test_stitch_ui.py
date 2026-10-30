@@ -12,13 +12,15 @@ from highlights_detector.rl_dj.stitch_ui import (
 
 
 def _res(**kw):
-    # grids: A has 10 bars after the exit; B has 38 bars (at its tempo) before the drop
+    # grids: A has 10 bars after the exit; B has 38 bars (at its tempo) before the drop;
+    # beats on the same constant-tempo lines (the render's local tempo reads them)
     a = SimpleNamespace(bpm=120.0, tonic=0, mode="major", camelot="8B",
                         exits=[SimpleNamespace(time=61.0, bar=30)],
-                        downbeats=np.arange(40) * 2.0, n_bars=40)
+                        downbeats=np.arange(40) * 2.0, beats=np.arange(160) * 0.5, n_bars=40)
     b = SimpleNamespace(bpm=122.0, tonic=7, mode="major", camelot="9B",
                         entries=[SimpleNamespace(time=75.2, bar=36)],
-                        downbeats=75.2 + (np.arange(60) - 36) * 240.0 / 122.0, n_bars=60)
+                        downbeats=75.2 + (np.arange(60) - 36) * 240.0 / 122.0,
+                        beats=75.2 + (np.arange(240) - 144) * 60.0 / 122.0, n_bars=60)
     rec = Recipe.random(np.random.default_rng(0), 1, 1, allow_shift=False)
     d = dict(a=a, b=b, recipe=rec, length_bars=8, beatmatched=True, pitch_enabled=True,
              markers={"key_shift": 1}, top=[(1.5, rec, {"x": 1.0})], metrics={"x": 1.0})
