@@ -34,7 +34,20 @@ Demucs stems are written next to each song in `separated/htdemucs/<song>/`.
 
 ## Run
 
-Web UI (Gradio; the "🎚 Stitch" tab holds the two-track stitch):
+**Web mixer**: pick two songs (YouTube search, YouTube link or your own files), get one
+mixed track to play or download. Opens http://127.0.0.1:8000:
+
+```bash
+venv/Scripts/python.exe -m highlights_detector.web [--port 8000] [--no-browser]
+```
+
+It needs `ffmpeg` and Node.js on PATH (`yt-dlp` uses Node for YouTube). Downloads are kept in
+`data/youtube/`, uploads in `data/uploads/`, the 20 newest mixes in `cache/mixes/`. If YouTube
+downloads stop working, update yt-dlp: `pip install -U "yt-dlp[default]"`. YouTube's terms do
+not allow downloading: use it for local experiments only, and FMA tracks for anything shown
+or published.
+
+Research UI (Gradio; the "🎚 Stitch" tab holds the two-track stitch):
 
 ```bash
 venv/Scripts/python.exe -m highlights_detector

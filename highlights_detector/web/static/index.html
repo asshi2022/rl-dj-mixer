@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Two-track mixer</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path fill='%23b3174f' d='M0 4h25L9 28H0z'/><path fill='%2300707f' d='M28 4h4v24H12z'/></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>Join two songs into one</h1>
+
+  <section class="splice" aria-label="Chosen tracks">
+    <div class="tape tape-a" id="slot-a"></div>
+    <div class="tape tape-b" id="slot-b"></div>
+  </section>
+
+  <div class="actions">
+    <button id="make" class="primary" disabled>Make the mix</button>
+    <button id="swap" disabled>Swap A and B</button>
+    <p id="hint">Pick track A and track B from the list below.</p>
+  </div>
+
+  <section id="work" hidden>
+    <div class="bar" role="progressbar" aria-label="Mix progress" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+    <p><span id="stage" aria-live="polite"></span> <span id="elapsed" class="time"></span></p>
+  </section>
+  <p id="error" class="error" role="alert" hidden></p>
+
+  <section id="result" aria-label="Finished mix" hidden>
+    <h2 id="mix-title"></h2>
+    <canvas id="wave" role="slider" tabindex="0" aria-label="Position in the mix"></canvas>
+    <div class="player">
+      <button id="play" class="primary">Play</button>
+      <button id="jump">Hear the transition</button>
+      <span class="time"><span id="now">0:00</span> / <span id="total">0:00</span></span>
+      <span class="downloads">
+        <a id="mp3" download>Download MP3</a>
+        <a id="wav" download>Download WAV</a>
+      </span>
+    </div>
+    <p id="facts"></p>
+    <audio id="audio" preload="metadata"></audio>
+  </section>
+
+  <section class="finder" aria-label="Find songs">
+    <div class="sources" role="group" aria-label="Where to look">
+      <button id="from-youtube" aria-pressed="true">YouTube</button>
+      <button id="from-local" aria-pressed="false">My files</button>
+    </div>
+    <form id="find" role="search">
+      <input id="query" type="search" autocomplete="off" aria-label="Song name or YouTube link" placeholder="Song name or YouTube link">
+      <button>Search</button>
+      <label id="upload" class="button" hidden>Add a file<input type="file" accept="audio/*,.mp3,.wav,.flac,.ogg,.m4a"></label>
+    </form>
+    <p id="note" aria-live="polite">Search by song name, or paste a link to a video.</p>
+    <ul id="list"></ul>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
