@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from functools import lru_cache
+
 import librosa
 import numpy as np
 from scipy.signal import butter, sosfilt
@@ -12,21 +14,33 @@ def time_stretch(y: np.ndarray, rate: float) -> np.ndarray:
     return librosa.effects.time_stretch(y, rate=rate).astype(np.float32)
 
 
+@lru_cache(maxsize=64)
+def _design(sr, btype, cutoff):
+    return butter(4, cutoff, btype=btype, fs=sr, output="sos")
+
+
 def _filter(y, sr, btype, cutoff):
-    sos = butter(4, cutoff, btype=btype, fs=sr, output="sos")
-    return sosfilt(sos, y, axis=0)  # time is axis 0: mono (n,) and stereo (n, ch)
+    # time is axis 0: mono (n,) and stereo (n, ch)
+    return sosfilt(_design(sr, btype, cutoff), y, axis=0)
+
+
+def eq_bands(y, sr, low_cross=200.0, high_cross=4000.0):
+    """(low, mid, high) bands of y: the slow part of the EQ, independent of its gains."""
+    y = np.asarray(y, dtype=np.float32)
+    return (_filter(y, sr, "low", low_cross).astype(np.float32),
+            _filter(y, sr, "band", (low_cross, high_cross)).astype(np.float32),
+            _filter(y, sr, "high", high_cross).astype(np.float32))
+
+
+def mix_bands(bands, low_db, mid_db, high_db):
+    g = [np.float32(10.0 ** (db / 20.0)) for db in (low_db, mid_db, high_db)]
+    return g[0] * bands[0] + g[1] * bands[1] + g[2] * bands[2]
 
 
 def three_band_eq(y, sr, low_db, mid_db, high_db, low_cross=200.0, high_cross=4000.0):
-    y = np.asarray(y, dtype=np.float32)
-    low = _filter(y, sr, "low", low_cross)
-    high = _filter(y, sr, "high", high_cross)
-    mid = _filter(y, sr, "band", [low_cross, high_cross])
-    g = lambda db: 10.0 ** (db / 20.0)
-    out = g(low_db) * low + g(mid_db) * mid + g(high_db) * high
     # Note: overlapping order-4 Butterworth bands do not perfectly reconstruct the input;
     # mild ripple at 200 Hz / 4000 Hz crossovers is expected and self-consistent for optimization.
-    return out.astype(np.float32)
+    return mix_bands(eq_bands(y, sr, low_cross, high_cross), low_db, mid_db, high_db)
 
 
 def fade_curve(n: int, start_frac: float, end_frac: float, direction: str) -> np.ndarray:

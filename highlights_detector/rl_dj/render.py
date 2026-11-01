@@ -52,6 +52,9 @@ LONG_STRETCH_LIMIT = 0.02
 # LRU size per cache. Task 9's search samples only the top 4 (exit, entry) pairs:
 # <= 12 A keys (4 exits x 3 L) and <= 27 B keys (3 entries x 3 L x 3 shifts).
 CACHE_MAX = 32
+# segments whose EQ bands are kept (each is 3x a segment, so far fewer than CACHE_MAX);
+# callers that group recipes by segment (search) hit it almost always
+BANDS_MAX = 6
 SAME_LENGTH_S = 0.002  # skip the stretch only when A's span is within 2 ms of the window
 LOCAL_TEMPO_TOL = 0.03  # a local tempo further than this from the global one: irregular span
 REGULAR_MIN_BEATS = 8  # a regular span has at least this many tracked beats ...
@@ -105,6 +108,10 @@ class PairContext:
     a_cache: OrderedDict = field(default_factory=OrderedDict, repr=False)
     # (entry, L, shift, start sample, n)
     b_cache: OrderedDict = field(default_factory=OrderedDict, repr=False)
+    # (side, segment key) -> {lane: EQ bands}, filled lane by lane
+    band_cache: OrderedDict = field(default_factory=OrderedDict, repr=False)
+    # key_shift -> full-length shifted lanes of B, when they were prepared in advance
+    b_shifted: dict | None = None
 
     @classmethod
     def build(cls, a: TrackAnalysis, b: TrackAnalysis, sr: int = SEARCH_SR, mono: bool = True,
@@ -295,8 +302,8 @@ def _get(cache: OrderedDict, key):
     return cache[key]
 
 
-def _put(cache: OrderedDict, key, value) -> None:
-    while len(cache) >= CACHE_MAX:
+def _put(cache: OrderedDict, key, value, limit: int | None = None) -> None:
+    while len(cache) >= (CACHE_MAX if limit is None else limit):
         cache.popitem(last=False)  # least recently used
     cache[key] = value
 
@@ -318,7 +325,8 @@ def _span(ctx: PairContext, track: TrackAnalysis, full: dict | None, start_n: in
 
 def _a_segment(ctx: PairContext, exit_choice: int, L: int, window_n: int, n_src: int,
                a_shift: float = 0.0):
-    """A's tail for the window (window_n samples per lane) and its start sample in A:
+    """A's tail for the window (window_n samples per lane), its start sample in A and its
+    cache key:
     n_src samples from the exit downbeat (+ ``a_shift`` s) stretched to window_n
     (n_src = window_n on the fallback path: unstretched)."""
     a, sr = ctx.a, ctx.sr
@@ -335,32 +343,52 @@ def _a_segment(ctx: PairContext, exit_choice: int, L: int, window_n: int, n_src:
     else:
         lanes = {lane: _fit(stretch_to_length(y, sr, window_n, ctx.quality), window_n)
                  for lane, y in src.items()}
-    out = (lanes, s0)
+    out = (lanes, s0, key)
     _put(ctx.a_cache, key, out)
     return out
 
 
 def _b_segment(ctx: PairContext, entry_choice: int, L: int, key_shift: int, start_n: int,
-               n: int) -> dict:
-    """B's lead-in + post-roll (n samples from start_n), pitch-shifted as one piece."""
+               n: int):
+    """B's lead-in + post-roll (n samples from start_n), pitch-shifted as one piece, and
+    its cache key."""
     key = (entry_choice, L, key_shift, start_n, n)
     hit = _get(ctx.b_cache, key)
     if hit is not None:
-        return hit
+        return hit, key
+    if key_shift != 0 and ctx.b_shifted is not None:
+        lanes = _span(ctx, ctx.b, ctx.b_shifted[key_shift], start_n, n)
+        _put(ctx.b_cache, key, lanes)
+        return lanes, key
     lanes = _span(ctx, ctx.b, ctx.b_lanes, start_n, n)
     if key_shift != 0:
         if not pitch_available():
             raise RuntimeError("key_shift needs the rubberband binary, which was not found")
         lanes = {lane: _fit(pitch_shift(y, ctx.sr, key_shift), n) for lane, y in lanes.items()}
     _put(ctx.b_cache, key, lanes)
-    return lanes
+    return lanes, key
 
 
-def _eq_morph(y: np.ndarray, sr: int, s: LaneSetting, w: np.ndarray) -> np.ndarray:
-    """y + w(t) * (eq(y) - y); a flat EQ leaves y untouched (the bands do not sum to y)."""
+def _bands(ctx: PairContext, side: str, key, lane: str, y: np.ndarray):
+    """EQ bands of one lane of a cached segment. Only the search keeps them: a final render
+    uses each segment once."""
+    if ctx.quality != "search":
+        return ops.eq_bands(y, ctx.sr)
+    entry = _get(ctx.band_cache, (side, key))
+    if entry is None:
+        entry = {}
+        _put(ctx.band_cache, (side, key), entry, BANDS_MAX)
+    if lane not in entry:
+        entry[lane] = ops.eq_bands(y, ctx.sr)
+    return entry[lane]
+
+
+def _eq_morph(y: np.ndarray, bands, s: LaneSetting, w: np.ndarray) -> np.ndarray:
+    """y + w(t) * (eq(y) - y); a flat EQ leaves y untouched (the bands do not sum to y).
+    ``bands()`` gives y's EQ bands."""
     if s.eq_low == 0.0 and s.eq_mid == 0.0 and s.eq_high == 0.0:
         return y
-    e = ops.three_band_eq(y, sr, s.eq_low, s.eq_mid, s.eq_high)
+    e = ops.mix_bands(bands(), s.eq_low, s.eq_mid, s.eq_high)
     return y + _col(w, y) * (e - y)
 
 
@@ -402,8 +430,9 @@ def render_window(recipe: Recipe, ctx: PairContext) -> RenderResult:
                    int(round(b.duration * sr)))
     post_n = max(0, post_end - landing)
 
-    a_seg, a_start = _a_segment(ctx, recipe.exit_choice, L, window_n, n_src, spans.a_shift)
-    b_seg = _b_segment(ctx, recipe.entry_choice, L, recipe.key_shift, b_start, window_n + post_n)
+    a_seg, a_start, a_key = _a_segment(ctx, recipe.exit_choice, L, window_n, n_src, spans.a_shift)
+    b_seg, b_key = _b_segment(ctx, recipe.entry_choice, L, recipe.key_shift, b_start,
+                              window_n + post_n)
 
     a_set, b_set = recipe.a_lanes, recipe.b_lanes
     if spans.lead_bars:
@@ -423,7 +452,7 @@ def render_window(recipe: Recipe, ctx: PairContext) -> RenderResult:
             fs, fe = 0.0, min(fe, one_bar)  # never let a stretched vocal be heard
         ya = a_seg[lane]
         w_a = np.clip(t / max(fs, one_bar), 0.0, 1.0)  # EQ fades in over the first bar(s)
-        ya = _eq_morph(ya, sr, sa, w_a) * _col(ops.fade_curve(window_n, fs, fe, "out"), ya)
+        ya = _eq_morph(ya, lambda: _bands(ctx, "a", a_key, lane, a_seg[lane]), sa, w_a) * _col(ops.fade_curve(window_n, fs, fe, "out"), ya)
         a_out[lane] = np.concatenate([ya, np.zeros((post_n,) + ya.shape[1:])]).astype(np.float32)
 
         sb = b_set[lane]
@@ -431,7 +460,8 @@ def render_window(recipe: Recipe, ctx: PairContext) -> RenderResult:
         s0 = min(sb.fade_end, 1.0 - one_bar)
         w_b = np.clip((1.0 - t) / (1.0 - s0), 0.0, 1.0)  # EQ released: exactly 0 at the landing
         fade_b = ops.fade_curve(window_n, sb.fade_start, sb.fade_end, "in")
-        yb = _eq_morph(yb, sr, sb, w_b) * _col(fade_b, yb)
+        yb = _eq_morph(yb, lambda: _bands(ctx, "b", b_key, lane, b_seg[lane][:window_n]),
+                       sb, w_b) * _col(fade_b, yb)
         b_out[lane] = np.concatenate([yb, b_seg[lane][window_n:]]).astype(np.float32)
 
     mix = (sum(a_out.values()) + sum(b_out.values())).astype(np.float32)

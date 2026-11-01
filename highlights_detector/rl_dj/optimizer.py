@@ -24,6 +24,11 @@ class Best:
     top: list  # list[tuple[reward, Recipe, metrics]]: best per distinct pair, best first
 
 
+def segment_order(recipe: Recipe) -> tuple:
+    """Sort key that puts recipes sharing audio segments next to each other."""
+    return (recipe.exit_choice, recipe.entry_choice, recipe.key_shift, recipe.length_bars)
+
+
 def _mean(x) -> float:
     return float(np.mean(x)) if len(x) else 0.0
 
@@ -61,12 +66,18 @@ def search(ctx: PairContext, n_samples: int = 120, top_pairs: int = 4, seed: int
     allow_shift = pitch_available()
     rng = np.random.default_rng(seed)
 
-    best = None
-    best_by_pair: dict = {}
-    for k in range(n_samples):
+    recipes = []
+    for _ in range(n_samples):
         i, j = pairs[int(rng.integers(len(pairs)))]
         recipe = Recipe.random(rng, n_exit, n_entry, allow_shift=allow_shift)
-        recipe = replace(recipe, exit_choice=i, entry_choice=j)
+        recipes.append(replace(recipe, exit_choice=i, entry_choice=j))
+    # recipes on the same audio segments one after another: the render reuses their EQ bands
+    recipes.sort(key=segment_order)
+
+    best = None
+    best_by_pair: dict = {}
+    for k, recipe in enumerate(recipes):
+        i, j = recipe.exit_choice, recipe.entry_choice
         result = render_window(recipe, ctx)
         metrics = evaluate(result, recipe, ctx)
         reward = float(metrics["final_reward"])

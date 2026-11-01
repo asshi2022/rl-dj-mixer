@@ -17,7 +17,10 @@ import numpy as np
 from scipy.ndimage import uniform_filter1d
 from scipy.signal import lfilter
 
+from . import fast_librosa
 from .keys import camelot_distance, camelot_score, shift_camelot
+
+fast_librosa.install()
 
 # Weights of each component in ``final_reward`` (hand-tuned by ear, spec 2.8).
 WEIGHTS = {
@@ -353,7 +356,9 @@ def _intent_bonus(mix, window_n, post_n, bar_n):
 # --------------------------------------------------------------------------- evaluate
 
 
-def evaluate(result, recipe, ctx) -> dict:
+def evaluate(result, recipe, ctx, control: bool = True) -> dict:
+    """``control=False`` skips the control metric (weight 0, reported as NaN): training needs
+    only the reward."""
     sr, w = result.sr, result.window_n
     bar_s = _bar_s(result)
     mix = _mono(result.mix)
@@ -368,8 +373,9 @@ def evaluate(result, recipe, ctx) -> dict:
     a, b = ctx.a, ctx.b
 
     m = {
-        "beat_alignment": _beat_alignment(sum(a_lanes.values()), sr,
-                                          _window_downbeats(result, b), result.bar_n),
+        "beat_alignment": (_beat_alignment(sum(a_lanes.values()), sr,
+                                           _window_downbeats(result, b), result.bar_n)
+                           if control else float("nan")),
         "harmonic_clash_penalty": _harmonic_clash(a_harm, b_harm, mix_r, sr,
                                                   bar_s / BEATS_PER_BAR,
                                                   HARMONIC_TAU_BARS * bar_s),
