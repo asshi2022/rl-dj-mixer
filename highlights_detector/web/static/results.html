@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>How well the mixer works</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path fill='%23b3174f' d='M0 4h25L9 28H0z'/><path fill='%2300707f' d='M28 4h4v24H12z'/></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="report">
+  <nav><a href="index.html">Mixer</a><a href="listen.html">Listening test</a></nav>
+  <h1>How well the mixer works</h1>
+  <p id="note">Loading the results…</p>
+  <div id="report" hidden>
+    <section>
+      <h2>Planning a transition</h2>
+      <p id="agent-words" class="lead"></p>
+      <div class="pair">
+        <figure>
+          <figcaption>Points per transition, songs the models never saw</figcaption>
+          <svg id="methods-chart"></svg>
+        </figure>
+        <figure>
+          <figcaption>Best of several tries: the agent and random recipes</figcaption>
+          <svg id="tries-chart"></svg>
+        </figure>
+      </div>
+      <figure>
+        <figcaption>Points on the validation songs during training, every line is one run</figcaption>
+        <svg id="curve-chart"></svg>
+      </figure>
+    </section>
+    <section>
+      <h2>Telling whether two songs fit</h2>
+      <p id="classifier-words" class="lead"></p>
+      <div class="scroll"><table id="classifier-table"></table></div>
+      <div class="pair">
+        <figure>
+          <figcaption>ROC curve</figcaption>
+          <svg id="roc-chart"></svg>
+        </figure>
+        <figure>
+          <figcaption>What the chosen model relies on: AUC lost when a feature is shuffled</figcaption>
+          <svg id="importance-chart"></svg>
+        </figure>
+      </div>
+      <div class="scroll"><table id="confusion-table"></table></div>
+    </section>
+    <section>
+      <h2>Songs behind these numbers</h2>
+      <p id="dataset-words" class="lead"></p>
+      <p>The points come from our own formula. Whether people agree with it is what the <a href="listen.html">listening test</a> checks.</p>
+    </section>
+  </div>
+</main>
+<div id="tip" role="status" hidden></div>
+<script src="results.js"></script>
+</body>
+</html>

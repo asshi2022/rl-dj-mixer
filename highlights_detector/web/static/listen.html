@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Listening test</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path fill='%23b3174f' d='M0 4h25L9 28H0z'/><path fill='%2300707f' d='M28 4h4v24H12z'/></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="listen">
+  <nav><a href="index.html">Mixer</a><a href="results.html">How well it works</a></nav>
+  <h1>Which transition sounds better?</h1>
+  <form id="start">
+    <p class="lead">You will hear one song change into another, done in two ways. Listen to both and choose the one that sounds more natural to you. There are no right answers. Headphones help.</p>
+    <label for="listener">Your name or nickname</label>
+    <div class="line"><input id="listener" maxlength="40" autocomplete="off" required><button class="primary">Start</button></div>
+  </form>
+  <p id="error" class="error" role="alert" hidden></p>
+  <section id="trial" hidden>
+    <p id="count" class="time"></p>
+    <h2 id="songs"></h2>
+    <div class="clips">
+      <div class="clip"><button id="play-first" type="button">Play the first</button><progress id="bar-first" max="1" value="0" aria-label="First transition"></progress></div>
+      <div class="clip"><button id="play-second" type="button">Play the second</button><progress id="bar-second" max="1" value="0" aria-label="Second transition"></progress></div>
+    </div>
+    <p id="wait">Listen to both to the end, then choose.</p>
+    <div class="actions">
+      <button class="answer" data-answer="first" disabled>The first is better</button>
+      <button class="answer" data-answer="second" disabled>The second is better</button>
+      <button class="answer" data-answer="same" disabled>No difference</button>
+    </div>
+  </section>
+  <p id="thanks" class="lead" hidden>That was the last one. Thank you, your answers are saved.</p>
+</main>
+<script src="listen.js"></script>
+</body>
+</html>

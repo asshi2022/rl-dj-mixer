@@ -71,11 +71,21 @@ function drawSlots() {
   }
 }
 
+function prepare(track) {
+  // the server downloads and analyses the song while the other one is being chosen
+  const { source, id } = track;
+  api("/api/prepare", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source, id }),
+  }).catch(() => {}); // the mix itself reports problems
+}
+
 function choose(side, track) {
   const other = side === "a" ? "b" : "a";
   if (same(chosen[other], track)) chosen[other] = chosen[side]; // the song moves over
   chosen[side] = track;
+  prepare(track);
   drawSlots();
+  if (source === "advice" && side === "a") find();
 }
 
 $("swap").onclick = () => {
@@ -103,6 +113,7 @@ function drawList(tracks) {
     });
     const row = el("li", {},
       el("div", { className: "words" }, title, el("div", { className: "by", textContent: byline(track) })),
+      ...(track.chance === undefined ? [] : [el("div", { className: "chance", textContent: `${Math.round(track.chance * 100)}% match` })]),
       el("div", { className: "set" }, ...set));
     if (youtube) row.prepend(el("img", { src: `https://i.ytimg.com/vi/${track.id}/mqdefault.jpg`, alt: "", loading: "lazy" }));
     return row;
@@ -114,6 +125,7 @@ async function find() {
   const mine = ++request;
   const query = $("query").value.trim();
   const local = source === "local";
+  if (source === "advice") return advise(mine);
   if (!local && !query) {
     drawList([]);
     $("note").textContent = "Search by song name, or paste a link to a video.";
@@ -138,11 +150,38 @@ async function find() {
   }
 }
 
+async function advise(mine) {
+  drawList([]);
+  const a = chosen.a;
+  if (!a) {
+    $("note").textContent = "Pick track A first. Then this list shows which of the prepared songs suit it.";
+    return;
+  }
+  try {
+    for (;;) {
+      const found = await api(`/api/suggest?source=${a.source}&id=${encodeURIComponent(a.id)}`);
+      if (mine !== request) return;
+      if (found.ready) {
+        drawList(found.tracks);
+        $("note").textContent = found.tracks.length
+          ? "Prepared songs that should join A best. The match is the classifier's estimate."
+          : "There are no prepared songs on this computer.";
+        return;
+      }
+      $("note").textContent = "Listening to track A. This takes up to a minute.";
+      await new Promise((next) => setTimeout(next, 1000));
+      if (mine !== request) return;
+    }
+  } catch (error) {
+    if (mine === request) $("note").textContent = error.message;
+  }
+}
+
 function look(where) {
   source = where;
   const local = where === "local";
-  $("from-youtube").setAttribute("aria-pressed", !local);
-  $("from-local").setAttribute("aria-pressed", local);
+  for (const name of ["youtube", "local", "advice"]) $(`from-${name}`).setAttribute("aria-pressed", name === where);
+  $("find").hidden = where === "advice";
   $("query").placeholder = local ? "Song or artist" : "Song name or YouTube link";
   $("query").setAttribute("aria-label", $("query").placeholder);
   $("query").value = "";
@@ -153,6 +192,7 @@ function look(where) {
 
 $("from-youtube").onclick = () => look("youtube");
 $("from-local").onclick = () => look("local");
+$("from-advice").onclick = () => look("advice");
 $("find").onsubmit = (event) => {
   event.preventDefault();
   find();
@@ -222,6 +262,8 @@ async function follow(id) {
   }
 }
 
+const method = () => ($("methods").hidden ? "search" : document.querySelector("#methods input:checked").value);
+
 $("make").onclick = async () => {
   showError("");
   audio.pause();
@@ -233,7 +275,7 @@ $("make").onclick = async () => {
     const { id } = await api("/api/mixes", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ a: pick(chosen.a), b: pick(chosen.b) }),
+      body: JSON.stringify({ a: pick(chosen.a), b: pick(chosen.b), method: method() }),
     });
     history.replaceState(null, "", `#mix=${id}`);
     follow(id);
@@ -259,6 +301,57 @@ function facts(mix) {
   ].filter(Boolean).join(" ");
 }
 
+const PARTS = { vocals: "Vocals", drums: "Drums", bass: "Bass", other: "The rest" };
+const SCORES = { // reward parts in words: [name, true when a high value is bad]
+  vocal_overlap_penalty: ["Two voices at once", true],
+  bass_overlap_penalty: ["Two basses at once", true],
+  harmonic_clash_penalty: ["Notes that clash", true],
+  dip_penalty: ["Sudden quiet", true],
+  camelot_score: ["Keys fit", false],
+  energy_score: ["Even energy", false],
+  loudness_score: ["Even loudness", false],
+  intent_bonus: ["B comes in with a lift", false],
+};
+
+function drawPlan(state) {
+  const { mix } = state;
+  $("plan").hidden = !mix.fades;
+  if (!mix.fades) return; // a mix made before this was saved
+  const NS = "http://www.w3.org/2000/svg", left = 76, width = 460, row = 44, tall = 28;
+  const names = Object.keys(PARTS);
+  const shape = (tag, attributes, text) => {
+    const node = document.createElementNS(NS, tag);
+    for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+    if (text) node.textContent = text;
+    return node;
+  };
+  const drawing = [];
+  names.forEach((lane, k) => {
+    const top = k * row + 8, bottom = top + tall;
+    drawing.push(shape("text", { x: left - 10, y: bottom - 8, "text-anchor": "end" }, PARTS[lane]));
+    drawing.push(shape("rect", { x: left, y: top, width, height: tall, class: "lane" }));
+    for (const side of ["a", "b"]) {
+      const [from, to] = mix.fades[side][lane].map((v) => left + v * width);
+      const [before, after] = side === "a" ? [top, bottom] : [bottom, top];
+      drawing.push(shape("path", { class: `line-${side}`, d: `M${left} ${before}H${from}L${to} ${after}H${left + width}` }));
+    }
+  });
+  const base = names.length * row + 12;
+  for (let bar = 0; bar <= mix.bars; bar += mix.bars > 8 ? 4 : mix.bars > 4 ? 2 : 1) {
+    drawing.push(shape("text", { x: left + (bar / mix.bars) * width, y: base + 6, "text-anchor": "middle" }, bar));
+  }
+  $("fades").setAttribute("viewBox", `0 0 ${left + width + 12} ${base + 14}`);
+  $("fades").replaceChildren(...drawing);
+  const by = { agent: "Planned by the trained agent", search: "The best of 120 variants" }[state.method] || "Transition";
+  $("parts").caption.textContent = `${by}, ${mix.reward.toFixed(1)} points`;
+  $("parts").tBodies[0].replaceChildren(...Object.entries(SCORES).filter(([key]) => mix.parts[key] !== null && key in mix.parts)
+    .map(([key, [name, bad]]) => {
+      const meter = el("meter", { min: 0, max: 1, value: mix.parts[key], className: bad ? "bad" : "good" });
+      return el("tr", {}, el("th", { scope: "row", textContent: name }), el("td", {}, meter),
+        el("td", { className: "time", textContent: `${Math.round(mix.parts[key] * 100)}%` }));
+    }));
+}
+
 function showMix(state) {
   job = state;
   const url = `/api/mixes/${state.id}/audio`;
@@ -269,6 +362,7 @@ function showMix(state) {
   $("wav").href = `${url}.wav?download=true`;
   audio.src = `${url}.mp3`;
   $("result").hidden = false;
+  drawPlan(state);
   drawWave();
 }
 
@@ -373,6 +467,10 @@ new ResizeObserver(drawWave).observe(wave);
 // ---------------------------------------------------------------- start
 
 drawSlots();
+api("/api/setup").then((has) => {
+  $("methods").hidden = !has.agent;
+  $("from-advice").hidden = !has.suggestions;
+}).catch(() => {});
 const opened = location.hash.match(/^#mix=([0-9a-f]{32})$/);
 if (opened) {
   api(`/api/mixes/${opened[1]}`).then((state) => {

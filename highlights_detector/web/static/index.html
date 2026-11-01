@@ -9,6 +9,7 @@
 </head>
 <body>
 <main>
+  <nav><a href="results.html">How well it works</a><a href="listen.html">Listening test</a></nav>
   <h1>Join two songs into one</h1>
 
   <section class="splice" aria-label="Chosen tracks">
@@ -19,6 +20,11 @@
   <div class="actions">
     <button id="make" class="primary" disabled>Make the mix</button>
     <button id="swap" disabled>Swap A and B</button>
+    <fieldset id="methods" hidden>
+      <legend>Who plans the transition</legend>
+      <label><input type="radio" name="method" value="agent" checked> Trained agent</label>
+      <label><input type="radio" name="method" value="search"> Search through 120 variants, slower</label>
+    </fieldset>
     <p id="hint">Pick track A and track B from the list below.</p>
   </div>
 
@@ -41,6 +47,16 @@
       </span>
     </div>
     <p id="facts"></p>
+    <details id="plan">
+      <summary>How this transition is built</summary>
+      <div class="plan">
+        <figure>
+          <svg id="fades" role="img" aria-label="Volume of every part of A and B during the transition"></svg>
+          <figcaption><i class="key key-a"></i>A <i class="key key-b"></i>B, volume from the start of the transition to its end</figcaption>
+        </figure>
+        <table id="parts"><caption></caption><tbody></tbody></table>
+      </div>
+    </details>
     <audio id="audio" preload="metadata"></audio>
   </section>
 
@@ -48,6 +64,7 @@
     <div class="sources" role="group" aria-label="Where to look">
       <button id="from-youtube" aria-pressed="true">YouTube</button>
       <button id="from-local" aria-pressed="false">My files</button>
+      <button id="from-advice" aria-pressed="false" hidden>Goes well after A</button>
     </div>
     <form id="find" role="search">
       <input id="query" type="search" autocomplete="off" aria-label="Song name or YouTube link" placeholder="Song name or YouTube link">

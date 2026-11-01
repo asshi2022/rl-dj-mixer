@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi import Body, FastAPI, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -13,11 +13,13 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ..rl_dj.track_analysis import CACHE_ROOT, PROJECT_ROOT
 from . import youtube
-from .audio_files import TrackError
+from .audio_files import TrackError, read_json
 from .jobs import MixJobs
+from .listening import ListeningTest
 from .tracks import TrackStore
 
 STATIC = Path(__file__).parent / "static"
+TRAINED = PROJECT_ROOT / "highlights_detector" / "ml" / "trained"
 MEDIA = {"mp3": "audio/mpeg", "wav": "audio/wav"}
 
 
@@ -32,6 +34,30 @@ class Choice(BaseModel):
 class MixRequest(BaseModel):
     a: Choice
     b: Choice
+    method: Literal["agent", "search"] = "search"
+
+
+class Vote(BaseModel):
+    listener: str
+    pair: str
+    answer: Literal["first", "second", "same"]
+
+
+class Suggestions:
+    """Loads the classifier and the prepared tracks at the first request."""
+
+    def __init__(self):
+        self._suggester = None
+
+    def __call__(self, analysis) -> list[dict]:
+        if self._suggester is None:
+            from ..ml.serve import Suggester
+
+            self._suggester = Suggester()
+        return [{"source": "local", "id": t["path"], "title": f"{t['artist']} – {t['title']}",
+                 "channel": f"{float(t['bpm']):.0f} BPM, key {t['camelot']}",
+                 "duration": float(t["duration"]), "chance": t["chance"]}
+                for t in self._suggester.after(analysis)]
 
 
 def file_name(job: dict, kind: str) -> str:
@@ -40,9 +66,13 @@ def file_name(job: dict, kind: str) -> str:
     return re.sub(r'[<>:"/\\|?*\x00-\x1f\s]+', " ", name).strip(" .") + f".{kind}"
 
 
-def create_app(store: TrackStore | None = None, jobs: MixJobs | None = None) -> FastAPI:
+def create_app(store: TrackStore | None = None, jobs: MixJobs | None = None,
+               trained: Path = TRAINED, suggest=None,
+               listening: ListeningTest | None = None) -> FastAPI:
     store = store or TrackStore(PROJECT_ROOT)
     jobs = jobs or MixJobs(CACHE_ROOT / "mixes", store.resolve)
+    suggest = suggest or Suggestions()
+    listening = listening or ListeningTest(PROJECT_ROOT / "data" / "listening")
     app = FastAPI(title="Two-track mixer")
     # the server is local only: refuse other host names (DNS rebinding)
     app.add_middleware(TrustedHostMiddleware,
@@ -68,7 +98,50 @@ def create_app(store: TrackStore | None = None, jobs: MixJobs | None = None) -> 
     def start(request: MixRequest) -> dict:
         if (request.a.source, request.a.id) == (request.b.source, request.b.id):
             raise TrackError("A and B are the same track. Pick two different ones.")
-        return {"id": jobs.submit(request.a.model_dump(), request.b.model_dump())}
+        if request.method == "agent" and not (trained / "policy.pt").exists():
+            raise TrackError("The agent is not trained yet. Choose the search.")
+        return {"id": jobs.submit(request.a.model_dump(), request.b.model_dump(), request.method)}
+
+    @app.get("/api/setup")
+    def setup() -> dict:
+        """What the page may offer."""
+        return {"agent": (trained / "policy.pt").exists(),
+                "suggestions": (trained / "compat.joblib").exists()}
+
+    @app.post("/api/prepare")
+    def prepare(choice: Choice) -> dict:
+        return {"ready": jobs.prepare(choice.source, choice.id).done()}
+
+    @app.get("/api/suggest")
+    def suggestions(source: Literal["youtube", "local"], id: str) -> dict:
+        """Songs that should go well after this one, once it has been analysed."""
+        if not (trained / "compat.joblib").exists():
+            raise TrackError("Suggestions need the trained classifier.")
+        work = jobs.prepare(source, id)
+        if not work.done():
+            return {"ready": False, "tracks": []}
+        if error := work.exception():
+            raise error if isinstance(error, TrackError) else TrackError(
+                "This track could not be analysed. Pick another one as A.")
+        return {"ready": True, "tracks": suggest(work.result())}
+
+    @app.get("/api/results")
+    def results() -> dict:
+        return read_json(trained / "results.json") or {}
+
+    @app.post("/api/listening")
+    def listen(listener: str = Body(embed=True)) -> dict:
+        return {"comparisons": listening.start(listener)}
+
+    @app.get("/api/listening/clip")
+    def clip(listener: str, pair: str, which: Literal["first", "second"]):
+        return FileResponse(listening.clip(listener, pair, which), media_type=MEDIA["mp3"],
+                            headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/listening/votes")
+    def vote(v: Vote) -> dict:
+        listening.vote(v.listener, v.pair, v.answer)
+        return {"saved": True}
 
     @app.get("/api/mixes/{job_id}")
     def state(job_id: str) -> dict:

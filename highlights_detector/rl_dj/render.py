@@ -84,6 +84,8 @@ class RenderResult:
     # the fallback path or with fewer than GRID_MIN_BEATS measurable beats
     grid_offset_ms: float = float("nan")  # median
     grid_offset_p90_ms: float = float("nan")  # 90th percentile
+    # side -> lane -> (start, end) of the fade in the window, after trims and safety rules
+    fades: dict = field(default_factory=dict)
 
     def __post_init__(self):
         if self.window_n is None:
@@ -443,7 +445,7 @@ def render_window(recipe: Recipe, ctx: PairContext) -> RenderResult:
 
     t = np.linspace(0.0, 1.0, window_n)
     one_bar = 1.0 / L
-    a_out, b_out = {}, {}
+    a_out, b_out, fades = {}, {}, {"a": {}, "b": {}}
     for lane in LANES:
         sa = a_set[lane]
         fs, fe = sa.fade_start, sa.fade_end
@@ -451,6 +453,8 @@ def render_window(recipe: Recipe, ctx: PairContext) -> RenderResult:
             fs, fe = _fallback_fades(lane, fs, fe)
         elif lane == "vocals" and abs(spans.factor - 1.0) > VOCAL_STRETCH_LIMIT:
             fs, fe = 0.0, min(fe, one_bar)  # never let a stretched vocal be heard
+        fades["a"][lane] = (fs, fe)
+        fades["b"][lane] = (b_set[lane].fade_start, b_set[lane].fade_end)
         ya = a_seg[lane]
         w_a = np.clip(t / max(fs, one_bar), 0.0, 1.0)  # EQ fades in over the first bar(s)
         ya = _eq_morph(ya, lambda: _bands(ctx, "a", a_key, lane, a_seg[lane]), sa, w_a) * _col(ops.fade_curve(window_n, fs, fe, "out"), ya)
@@ -477,5 +481,5 @@ def render_window(recipe: Recipe, ctx: PairContext) -> RenderResult:
         beatmatched=beatmatched,
         a_start_s=a_start / sr, b_start_s=b_start / sr, b_landing_s=landing / sr,
         a_src_n=n_src, stretch=n_src / window_n if beatmatched else 1.0,
-        grid_offset_ms=off_med, grid_offset_p90_ms=off_p90,
+        grid_offset_ms=off_med, grid_offset_p90_ms=off_p90, fades=fades,
     )

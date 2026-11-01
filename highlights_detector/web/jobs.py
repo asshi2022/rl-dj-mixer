@@ -8,7 +8,7 @@ import threading
 import time
 import traceback
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +21,7 @@ WAVE_BINS = 900
 N_SAMPLES = 120
 DOWNLOAD_SHARE = 0.15  # both tracks' downloads fill 0..0.15, the engine 0.15..0.97
 ENGINE_END = 0.97
+METHODS = ("agent", "search")
 PITCH_NAMES = ("C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B")
 _JOB_ID = re.compile(r"[0-9a-f]{32}")
 
@@ -29,7 +30,8 @@ def stage_text(text: str) -> str:
     """The engine's progress line in the listener's words."""
     sample = re.match(r"Searching: sample (\d+)/(\d+)", text)
     if sample:
-        return f"Trying transitions, {sample[1]} of {sample[2]}"
+        many = int(sample[2]) > 1
+        return f"Trying transitions, {sample[1]} of {sample[2]}" if many else "Planning the transition"
     return {
         "Separating/analysing A": "Listening to track A",
         "Separating/analysing B": "Listening to track B",
@@ -52,6 +54,11 @@ def loudness_of(audio: np.ndarray, bins: int = WAVE_BINS) -> list[float]:
     return [round(float(v), 3) for v in level / max(float(level.max()), 1e-9)]
 
 
+def number(value) -> float | None:
+    """A JSON number; NaN (not measurable) and missing values become null."""
+    return round(float(value), 3) if value is not None and np.isfinite(value) else None
+
+
 def describe(result) -> dict:
     """What the page shows about a finished mix."""
     def side(t) -> dict:
@@ -66,6 +73,10 @@ def describe(result) -> dict:
         "key_shift": int(result.recipe.key_shift),
         "a": side(result.a),
         "b": side(result.b),
+        "reward": number(result.metrics.get("final_reward")),
+        "parts": {k: number(v) for k, v in result.metrics.items() if k != "final_reward"},
+        "fades": {side: {lane: [round(float(x), 3) for x in span] for lane, span in lanes.items()}
+                  for side, lanes in result.window.fades.items()},
         "loudness": loudness_of(result.audio),
     }
 
@@ -76,26 +87,61 @@ def encode_mp3(wav: Path, mp3: Path, title: str) -> None:
                    check=True, stdin=subprocess.DEVNULL)
 
 
-def _stitch(path_a: str, path_b: str, progress):
+def _stitch(path_a: str, path_b: str, progress, method: str = "search"):
     from ..rl_dj.stitch import stitch_tracks  # torch etc.: only when the first mix starts
 
-    return stitch_tracks(path_a, path_b, n_samples=N_SAMPLES, progress=progress)
+    propose = None
+    if method == "agent":
+        from ..ml.serve import Agent
+
+        propose = Agent()
+    return stitch_tracks(path_a, path_b, n_samples=N_SAMPLES, progress=progress, propose=propose,
+                         match_loudness=True)
+
+
+def _analyse(path: str):
+    from ..rl_dj.track_analysis import analyze_track
+
+    return analyze_track(path)
 
 
 class MixJobs:
-    def __init__(self, root: Path, resolve, stitch=_stitch, keep: int = KEEP_MIXES):
-        """`resolve(source, id, progress) -> Track`; `stitch(path_a, path_b, progress)`."""
+    def __init__(self, root: Path, resolve, stitch=_stitch, keep: int = KEEP_MIXES,
+                 analyse=_analyse):
+        """`resolve(source, id, progress) -> Track`; `stitch(path_a, path_b, progress, method)`;
+        `analyse(path) -> TrackAnalysis`, which caches its result on disk."""
         self.root, self.resolve, self.stitch, self.keep = Path(root), resolve, stitch, keep
+        self.analyse = analyse
         self._jobs: dict[str, dict] = {}
+        self._prepared: dict[tuple, Future] = {}  # (source, id) -> its analysis
         self._lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mix")  # one GPU
 
-    def submit(self, a: dict, b: dict) -> str:
+    def prepare(self, source: str, track_id: str) -> Future:
+        """Download and analyse a chosen track before the mix is asked for. The result is a
+        TrackAnalysis; calling again returns the same work, or repeats it after an error."""
+        key = (source, track_id)
+        with self._lock:
+            work = self._prepared.get(key)
+            if work is None or work.cancelled() or (work.done() and work.exception()):
+                work = self._prepared[key] = self._pool.submit(
+                    lambda: self.analyse(self.resolve(source, track_id, None).path))
+            return work
+
+    def _drop_waiting(self, keep: set) -> None:
+        """A mix must not wait for tracks that are no longer chosen."""
+        with self._lock:
+            for key, work in list(self._prepared.items()):
+                if key not in keep and work.cancel():
+                    del self._prepared[key]
+
+    def submit(self, a: dict, b: dict, method: str = "search") -> str:
         """`a`, `b`: {"source", "id", "title"}; returns the job id."""
+        self._drop_waiting({(side["source"], side["id"]) for side in (a, b)})
         job_id = uuid.uuid4().hex
         self._jobs[job_id] = {"id": job_id, "status": "queued", "progress": 0.0,
                               "stage": "Waiting for the previous mix to finish",
-                              "error": None, "a": a, "b": b, "mix": None}
+                              "error": None, "a": a, "b": b, "method": method, "mix": None}
         self._pool.submit(self._run, job_id)
         return job_id
 
@@ -148,7 +194,7 @@ class MixJobs:
             self._set(job_id, stage=stage_text(text),
                       progress=DOWNLOAD_SHARE + (ENGINE_END - DOWNLOAD_SHARE) * float(fraction))
 
-        result = self.stitch(tracks[0].path, tracks[1].path, engine)
+        result = self.stitch(tracks[0].path, tracks[1].path, engine, job["method"])
         self._set(job_id, stage="Saving the mix", progress=ENGINE_END)
         folder.mkdir(parents=True, exist_ok=True)
         sf.write(str(folder / "mix.wav"), result.audio, result.sr)

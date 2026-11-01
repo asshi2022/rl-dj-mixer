@@ -136,6 +136,80 @@ button.primary:disabled { background: transparent; }
 #list .set-a[aria-pressed="true"] { background: var(--a); border-color: var(--a); color: #fff; }
 #list .set-b[aria-pressed="true"] { background: var(--b); border-color: var(--b); color: #fff; }
 
+/* links to the other pages */
+nav { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-bottom: 20px; }
+nav a { color: var(--ink); text-underline-offset: 3px; }
+
+/* who plans the transition */
+fieldset { display: flex; flex-wrap: wrap; gap: 4px 20px; min-width: 0; margin: 0; padding: 0; border: 0; }
+legend { float: left; margin-right: 4px; padding: 0; }
+legend::after { content: ":"; }
+fieldset label { cursor: pointer; }
+input[type="radio"] { accent-color: var(--ink); }
+#list .chance { flex: none; min-width: 92px; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* how a transition is built */
+#plan { margin-top: 16px; }
+summary { width: fit-content; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.plan { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 24px 48px; margin-top: 16px; padding: 20px 24px; background: var(--sheet); }
+.plan figure { flex: 1 1 420px; min-width: 0; margin: 0; }
+.plan svg { display: block; width: 100%; }
+.plan svg text { fill: var(--ink-soft); font-size: 14px; }
+.plan .lane { fill: #fff; }
+.line-a, .line-b { fill: none; stroke: var(--a); stroke-width: 3; stroke-linejoin: round; }
+.line-b { stroke: var(--b); }
+figcaption { color: var(--ink-soft); }
+.key { display: inline-block; width: 18px; height: 3px; margin: 0 4px 0 8px; vertical-align: middle; background: var(--a); }
+.key:first-child { margin-left: 0; }
+.key-b { background: var(--b); }
+table { border-collapse: collapse; }
+caption { padding-bottom: 8px; text-align: left; font-weight: 600; }
+th, td { padding: 4px 14px 4px 0; text-align: left; font-weight: 400; }
+meter { width: 120px; height: 12px; }
+
+/* results */
+.report section { margin-top: 44px; }
+.report section:first-child { margin-top: 24px; }
+.lead { max-width: 72ch; margin-bottom: 20px; font-size: 1.125rem; }
+.report h2, .listen h2 { font-size: 1.5rem; }
+.report figure { margin: 0 0 24px; padding: 20px 24px; background: var(--sheet); }
+.report figure svg { display: block; width: 100%; }
+.report figcaption { margin-bottom: 12px; color: var(--ink); font-weight: 600; }
+.report svg text { fill: var(--ink-soft); font-size: 14px; }
+.report svg text.strong { fill: var(--ink); font-weight: 600; }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 0 24px; align-items: start; }
+.grid { stroke: var(--line); stroke-width: 1; opacity: .6; }
+.mark { fill: var(--ink-soft); stroke: var(--sheet); stroke-width: 2; }
+.mark.main { fill: var(--a); }
+.range { stroke: var(--ink-soft); stroke-width: 2; }
+.range.main { stroke: var(--a); }
+.run { fill: none; stroke: var(--ink-soft); stroke-width: 1.5; }
+.hit { fill: transparent; }
+.line { fill: none; stroke: var(--a); stroke-width: 2; stroke-linejoin: round; }
+.line.b { stroke: var(--b); }
+.line.quiet { stroke: var(--ink-soft); stroke-width: 1; stroke-dasharray: 4 4; }
+.dot { fill: var(--a); stroke: var(--sheet); stroke-width: 1.5; }
+.dot.b { fill: var(--b); }
+.focus { fill: var(--ink); stroke: #fff; stroke-width: 2; pointer-events: none; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-bottom: 8px; color: var(--ink-soft); }
+.legend .key { margin: 0 6px 0 0; }
+.key.b { background: var(--b); }
+.key.quiet { background: var(--ink-soft); }
+.scroll { overflow-x: auto; margin-bottom: 24px; }
+.report table { min-width: 560px; }
+.report th, .report td { padding: 8px 20px 8px 0; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.report thead th { font-weight: 600; }
+.report tr.main th, .report tr.main td { font-weight: 600; }
+#tip { position: fixed; z-index: 1; max-width: 320px; padding: 8px 12px; background: var(--ink); color: #fff; pointer-events: none; }
+
+/* listening test */
+.listen .line { display: flex; gap: 10px; max-width: 480px; margin-top: 6px; }
+.listen input { flex: 1; min-width: 0; padding: 9px 12px; border: 1px solid var(--ink); border-radius: 3px; background: #fff; color: var(--ink); font: inherit; }
+.clips { display: grid; gap: 12px; margin: 20px 0; }
+.clip { display: flex; align-items: center; gap: 20px; padding: 18px 24px; background: var(--sheet); }
+.clip button { flex: none; width: 176px; padding: 12px 16px; }
+progress { flex: 1; min-width: 0; height: 14px; accent-color: var(--ink); }
+
 @media (max-width: 720px) {
   main { padding: 24px 16px 64px; }
   h1 { font-size: 1.75rem; }
