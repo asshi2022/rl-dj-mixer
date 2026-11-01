@@ -53,7 +53,10 @@ def pair_prescore(ctx: PairContext, exit_idx: int, entry_idx: int) -> float:
 
 
 def search(ctx: PairContext, n_samples: int = 120, top_pairs: int = 4, seed: int = 0,
-           save_root=None, progress=None) -> Best:
+           save_root=None, progress=None, recipes: list | None = None) -> Best:
+    """The best of ``n_samples`` random recipes, or of the given ``recipes``."""
+    if recipes is not None:
+        n_samples = len(recipes)
     if n_samples < 1:
         raise ValueError("n_samples must be >= 1")
     n_exit, n_entry = len(ctx.a.exits), len(ctx.b.entries)
@@ -66,13 +69,16 @@ def search(ctx: PairContext, n_samples: int = 120, top_pairs: int = 4, seed: int
     allow_shift = pitch_available()
     rng = np.random.default_rng(seed)
 
-    recipes = []
-    for _ in range(n_samples):
-        i, j = pairs[int(rng.integers(len(pairs)))]
-        recipe = Recipe.random(rng, n_exit, n_entry, allow_shift=allow_shift)
-        recipes.append(replace(recipe, exit_choice=i, entry_choice=j))
+    if recipes is None:
+        recipes = []
+        for _ in range(n_samples):
+            i, j = pairs[int(rng.integers(len(pairs)))]
+            recipe = Recipe.random(rng, n_exit, n_entry, allow_shift=allow_shift)
+            recipes.append(replace(recipe, exit_choice=i, entry_choice=j))
+    elif not allow_shift:  # no rubberband: B plays at its own key
+        recipes = [replace(recipe, key_shift=0) for recipe in recipes]
     # recipes on the same audio segments one after another: the render reuses their EQ bands
-    recipes.sort(key=segment_order)
+    recipes = sorted(recipes, key=segment_order)
 
     best = None
     best_by_pair: dict = {}

@@ -115,9 +115,10 @@ class PairContext:
 
     @classmethod
     def build(cls, a: TrackAnalysis, b: TrackAnalysis, sr: int = SEARCH_SR, mono: bool = True,
-              quality: str = "search") -> "PairContext":
+              quality: str = "search", load: bool = True) -> "PairContext":
+        """``load=False``: do not read whole tracks, for a few renders instead of a search."""
         m, ratio = fold_tempo(a.bpm, b.bpm)
-        full = quality == "search"  # search: load each track once and slice
+        full = load and quality == "search"  # search: load each track once and slice
         return cls(
             a=a, b=b, sr=int(sr), m=float(m), ratio=float(ratio),
             beatmatched=beatmatchable(ratio),

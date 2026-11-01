@@ -520,3 +520,38 @@ def test_markers_carry_grid_offsets(track_factory):
     _audio, m = render_stitch(make_recipe(length_bars=4), a, b)
     assert m["beatmatched"]
     assert 0.0 <= m["grid_offset_ms"] <= m["grid_offset_p90_ms"] <= 5.0
+
+
+def test_proposed_recipes_replace_the_random_search(track_factory, monkeypatch):
+    a, b = _pair(track_factory)
+    by_path = {a.path: a, b.path: b}
+    monkeypatch.setattr(stitch_mod, "analyze_track", lambda path, **kw: by_path[path])
+    mine = make_recipe(length_bars=4)
+    seen = []
+
+    def propose(ctx):
+        seen.append(ctx)
+        return [mine]
+
+    res = stitch_mod.stitch_tracks(a.path, b.path, propose=propose, span="preview")
+    assert res.recipe == mine and np.isfinite(res.metrics["final_reward"])
+    assert seen[0].a_lanes is None  # whole tracks are not read for one recipe
+
+
+@pytest.mark.parametrize("gap_db", [-6.0, 6.0])
+def test_louder_track_is_turned_down(track_factory, gap_db):
+    """Away from the joins the matched mix is the plain one times each side's gain."""
+    a, b = _pair(track_factory)
+    b.bar_loudness_db = a.bar_loudness_db + gap_db
+    down = 10 ** (-6.0 / 20)
+    gains = stitch_mod.loudness_gains(a, b)
+    assert gains == pytest.approx((1.0, down) if gap_db > 0 else (down, 1.0), rel=1e-3)
+    recipe = make_recipe(length_bars=4)
+    plain, m = render_stitch(recipe, a, b)
+    matched, m2 = render_stitch(recipe, a, b, match_loudness=True)
+    assert len(plain) == len(matched)
+    head, tail = int(m["out_start_s"] * FINAL_SR), int(m["out_landing_s"] * FINAL_SR) + FINAL_SR
+    np.testing.assert_allclose(matched[:head], plain[:head] * gains[0], atol=1e-3)
+    np.testing.assert_allclose(matched[tail:], plain[tail:] * gains[1], atol=1e-3)
+    assert (m2["gain_a"], m2["gain_b"]) == pytest.approx(
+        (m["gain_a"] * gains[0], m["gain_b"] * gains[1]))

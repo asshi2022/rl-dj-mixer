@@ -43,6 +43,8 @@ LIMIT_CHUNK = 1 << 20  # release-curve interpolation chunk (samples)
 SHIFT_PAD_BARS = 1  # B's tail is pitch-shifted from 1 bar before the drop (rubberband onset)
 SPANS = ("full", "preview")
 LEVEL_MATCH_RANGE = (0.7, 1.4)  # stems -> original gain per side, clipped
+MAX_TURN_DOWN_DB = 8.0  # loudness matching of A and B: the louder one is turned down this much
+LOUD_GATE_DB = 10.0  # bars this far below the track's average do not count (BS.1770 idea)
 DEFAULT_OUT_DIR = CACHE_ROOT / "stitch"  # CLI default output dir (not CWD-relative)
 _CEIL_F32 = np.nextafter(np.float32(LIMIT_CEILING), np.float32(0.0))  # largest f32 <= ceiling
 
@@ -92,6 +94,21 @@ def _match_gain(original: np.ndarray, stems: np.ndarray) -> float:
     if num <= 1e-9 or den <= 1e-9:  # silence on either side: nothing to match
         return 1.0
     return float(np.clip(num / den, *LEVEL_MATCH_RANGE))
+
+
+def track_level_db(t: TrackAnalysis) -> float:
+    """Average level of a track's bars without its quiet passages."""
+    power = 10.0 ** (np.asarray(t.bar_loudness_db, dtype=float) / 10.0)
+    return float(10.0 * np.log10(power[power >= power.mean() * 10 ** (-LOUD_GATE_DB / 10)].mean()
+                                 + 1e-12))
+
+
+def loudness_gains(a: TrackAnalysis, b: TrackAnalysis) -> tuple[float, float]:
+    """Gains that make A and B equally loud. Only the louder track changes, downwards:
+    boosting the quieter one would push it into the limiter."""
+    gap = float(np.clip(track_level_db(b) - track_level_db(a), -MAX_TURN_DOWN_DB, MAX_TURN_DOWN_DB))
+    down = 10.0 ** (-abs(gap) / 20.0)
+    return (1.0, down) if gap > 0 else (down, 1.0)
 
 
 def _release(r: np.ndarray, coef: float) -> np.ndarray:
@@ -166,7 +183,7 @@ def limit_peaks(audio: np.ndarray, sr: int) -> tuple[np.ndarray, dict]:
 
 
 def _assemble(res: RenderResult, ctx: PairContext, key_shift: int, span: str,
-              context_bars: int) -> tuple[np.ndarray, dict]:
+              context_bars: int, gains: tuple[float, float] = (1.0, 1.0)) -> tuple[np.ndarray, dict]:
     a, b, sr = ctx.a, ctx.b, res.sr
     wn, pn = res.window_n, res.post_n
     a_exit_n = int(round(res.a_start_s * sr))
@@ -188,7 +205,8 @@ def _assemble(res: RenderResult, ctx: PairContext, key_shift: int, span: str,
                   a_exit_n + a_n - a_from)
     head, a_after = a_part[:a_exit_n - a_from], a_part[a_exit_n - a_from:]
     a_raw = sum(load_lanes(a, sr, False, a_exit_n / sr, (a_exit_n + src_n) / sr).values())
-    gain_a = _match_gain(a_after[:len(a_raw)], a_raw)  # both stop where A ends
+    gain_a = gains[0] * _match_gain(a_after[:len(a_raw)], a_raw)  # both stop where A ends
+    head, a_after = head * np.float32(gains[0]), a_after * np.float32(gains[0])
 
     # B's original from the drop; shifted from a bar earlier so the onset transient is cut
     pad = int(round(SHIFT_PAD_BARS * res.bar_n)) if key_shift != 0 else 0
@@ -199,7 +217,8 @@ def _assemble(res: RenderResult, ctx: PairContext, key_shift: int, span: str,
     tail = _fit(b_src[b_land_n - b0:], b_to - b_land_n).copy()
     b_sum = sum(res.b_lanes.values())
     n_cmp = min(pn, len(tail))  # post-roll: plain (shifted) B stems vs B's (shifted) file
-    gain_b = _match_gain(tail[:n_cmp], b_sum[wn:wn + n_cmp])
+    gain_b = gains[1] * _match_gain(tail[:n_cmp], b_sum[wn:wn + n_cmp])
+    tail *= np.float32(gains[1])
 
     # level-matched window; the post-roll is part of B's lanes, so gain_b covers it too
     mix = (gain_a * sum(res.a_lanes.values()) + gain_b * b_sum).astype(np.float32)
@@ -224,13 +243,14 @@ def _assemble(res: RenderResult, ctx: PairContext, key_shift: int, span: str,
 
 
 def render_stitch(recipe: Recipe, a: TrackAnalysis, b: TrackAnalysis, span: str = "full",
-                  context_bars: int = 8) -> tuple[np.ndarray, dict]:
+                  context_bars: int = 8, match_loudness: bool = False) -> tuple[np.ndarray, dict]:
     """Final-quality stitch of A into B; returns ((n, 2) float32 audio, markers).
 
     ``span="preview"`` keeps ``context_bars`` of A's bars before the window and of B's bars
     after the landing. Both spans go through the same master limiter (``limit_peaks``);
     it acts only around overs, so a preview matches the same passage of the full render
     except within ~LIMIT_RELEASE_S of an over that only one of them contains.
+    ``match_loudness`` turns the louder of the two tracks down (``loudness_gains``).
     """
     if span not in SPANS:
         raise ValueError(f"span must be one of {SPANS}, got {span!r}")
@@ -238,15 +258,19 @@ def render_stitch(recipe: Recipe, a: TrackAnalysis, b: TrackAnalysis, span: str 
         recipe = replace(recipe, key_shift=0)  # no rubberband: B plays at its own key
     ctx = PairContext.build(a, b, sr=FINAL_SR, mono=False, quality="final")
     res = render_window(recipe, ctx)
-    return _assemble(res, ctx, recipe.key_shift, span, context_bars)
+    gains = loudness_gains(a, b) if match_loudness else (1.0, 1.0)
+    return _assemble(res, ctx, recipe.key_shift, span, context_bars, gains)
 
 
 def stitch_tracks(path_a: str, path_b: str, n_samples: int = 120, seed: int = 0,
-                  progress=None, span: str = "full") -> StitchResult:
+                  progress=None, span: str = "full", propose=None,
+                  match_loudness: bool = False) -> StitchResult:
     """Analyse both tracks, search the transition at SEARCH_SR, render the winner.
 
     ``span="preview"`` renders only the preview span (``render_stitch``) instead of the
     whole track; the result's audio and output-relative markers are then the preview's.
+    ``propose(ctx)`` may give the recipes to choose from (the trained agent) instead of
+    ``n_samples`` random ones.
     """
     report = progress if progress is not None else (lambda f, t: None)
     report(0.0, "Separating/analysing A")
@@ -254,11 +278,11 @@ def stitch_tracks(path_a: str, path_b: str, n_samples: int = 120, seed: int = 0,
     report(0.25, "Separating/analysing B")
     b = analyze_track(path_b)
     report(0.5, "Searching")
-    ctx = PairContext.build(a, b, sr=SEARCH_SR)
-    best = search(ctx, n_samples=n_samples, seed=seed,
+    ctx = PairContext.build(a, b, sr=SEARCH_SR, load=propose is None)
+    best = search(ctx, n_samples=n_samples, seed=seed, recipes=propose and propose(ctx),
                   progress=lambda f, t: report(0.5 + 0.4 * f, f"Searching: {t}"))
     report(0.9, "Rendering")
-    audio, m = render_stitch(best.recipe, a, b, span=span)
+    audio, m = render_stitch(best.recipe, a, b, span=span, match_loudness=match_loudness)
     report(1.0, "Done")
     return StitchResult(
         audio=audio, sr=FINAL_SR, a_exit_s=m["a_exit_s"], b_landing_s=m["b_landing_s"],
