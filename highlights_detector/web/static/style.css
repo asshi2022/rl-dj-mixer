@@ -138,7 +138,7 @@ button.primary:disabled { background: transparent; }
 
 /* links to the other pages */
 nav { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-bottom: 20px; }
-nav a { color: var(--ink); text-underline-offset: 3px; }
+nav a, p a { color: var(--ink); text-underline-offset: 3px; }
 
 /* who plans the transition */
 fieldset { display: flex; flex-wrap: wrap; gap: 4px 20px; min-width: 0; margin: 0; padding: 0; border: 0; }
@@ -166,6 +166,8 @@ table { border-collapse: collapse; }
 caption { padding-bottom: 8px; text-align: left; font-weight: 600; }
 th, td { padding: 4px 14px 4px 0; text-align: left; font-weight: 400; }
 meter { width: 120px; height: 12px; }
+meter::-webkit-meter-optimum-value { background: var(--ink-soft); }
+meter::-moz-meter-bar { background: var(--ink-soft); }
 
 /* results */
 .report section { margin-top: 44px; }
@@ -218,6 +220,9 @@ progress { flex: 1; min-width: 0; height: 14px; accent-color: var(--ink); }
   .tape-b { margin-top: var(--gap); }
   .tape .letter { font-size: 3.5rem; }
   .downloads { margin-left: 0; }
+  .plan, .report figure, .clip { margin-inline: -16px; padding: 16px; }
+  .clip { flex-wrap: wrap; }
+  .clip button { width: 100%; }
   .finder { margin-inline: -16px; padding: 20px 16px; }
   #list li { flex-wrap: wrap; gap: 10px 12px; }
   #list .words { flex-basis: calc(100% - 108px); }

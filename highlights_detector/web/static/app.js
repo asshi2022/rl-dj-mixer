@@ -302,15 +302,15 @@ function facts(mix) {
 }
 
 const PARTS = { vocals: "Vocals", drums: "Drums", bass: "Bass", other: "The rest" };
-const SCORES = { // reward parts in words: [name, true when a high value is bad]
-  vocal_overlap_penalty: ["Two voices at once", true],
-  bass_overlap_penalty: ["Two basses at once", true],
-  harmonic_clash_penalty: ["Notes that clash", true],
-  dip_penalty: ["Sudden quiet", true],
-  camelot_score: ["Keys fit", false],
-  energy_score: ["Even energy", false],
-  loudness_score: ["Even loudness", false],
-  intent_bonus: ["B comes in with a lift", false],
+const SCORES = { // reward parts in words; the first four lower the points
+  vocal_overlap_penalty: "Two voices at once",
+  bass_overlap_penalty: "Two basses at once",
+  harmonic_clash_penalty: "Notes that clash",
+  dip_penalty: "Sudden quiet",
+  camelot_score: "Keys fit",
+  energy_score: "Even energy",
+  loudness_score: "Even loudness",
+  intent_bonus: "B comes in with a lift",
 };
 
 function drawPlan(state) {
@@ -345,8 +345,8 @@ function drawPlan(state) {
   const by = { agent: "Planned by the trained agent", search: "The best of 120 variants" }[state.method] || "Transition";
   $("parts").caption.textContent = `${by}, ${mix.reward.toFixed(1)} points`;
   $("parts").tBodies[0].replaceChildren(...Object.entries(SCORES).filter(([key]) => mix.parts[key] !== null && key in mix.parts)
-    .map(([key, [name, bad]]) => {
-      const meter = el("meter", { min: 0, max: 1, value: mix.parts[key], className: bad ? "bad" : "good" });
+    .map(([key, name]) => {
+      const meter = el("meter", { min: 0, max: 1, value: mix.parts[key] });
       return el("tr", {}, el("th", { scope: "row", textContent: name }), el("td", {}, meter),
         el("td", { className: "time", textContent: `${Math.round(mix.parts[key] * 100)}%` }));
     }));

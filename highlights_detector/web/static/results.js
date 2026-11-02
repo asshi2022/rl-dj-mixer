@@ -177,7 +177,7 @@ function show({ dataset, classifier, agent, extra }) {
     const warm = name.startsWith("awr");
     return { name: `${warm ? "Started from imitation" : "Started from zero"}, run ${Number(name.split("_")[1]) + 1}`,
              label: warm ? "Started from imitation" : "Started from zero", kind: warm ? "a" : "b", points };
-  }), { xName: "Transitions rendered for training", yName: "points", width: 1080, height: 340 });
+  }), { xName: "Transitions rendered for training", yName: "points", width: window.innerWidth < 720 ? 560 : 1080, height: 340 });
 
   const best = classifier.models[classifier.chosen].test;
   const percent = (v) => `${(v * 100).toFixed(1)}%`;
