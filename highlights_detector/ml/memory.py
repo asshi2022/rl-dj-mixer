@@ -5,8 +5,8 @@ import ctypes
 import sys
 import time
 
-LOW_GB = 1.5  # below this the work steps aside
-ENOUGH_GB = 5.0  # and comes back above this
+LOW_GB = 1.0  # below this the work steps aside
+ENOUGH_GB = 4.0  # and comes back above this
 CHECK_S = 30
 
 

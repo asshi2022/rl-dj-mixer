@@ -13,11 +13,11 @@ import multiprocessing
 import sys
 import time
 import traceback
+from pathlib import Path
 
-from . import compat, dataset, pairs, train_agent
 from .memory import LowMemory, wait_for_memory
-from .store import ML_ROOT
 
+ML_ROOT = Path(__file__).resolve().parents[2] / "data" / "ml"  # store.ML_ROOT without its imports
 AGAIN = 75  # the child's exit code for "start me again when there is memory"
 
 
@@ -35,6 +35,9 @@ def log(text: str) -> None:
 
 
 def work(tracks: int) -> None:
+    # imported here: the waiting parent must stay small
+    from . import compat, dataset, pairs, train_agent
+
     try:
         log("start")
         dataset.build(tracks, log=log)

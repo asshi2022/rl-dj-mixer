@@ -1,28 +1,30 @@
-from .analyzer import SongAnalyzer
-from .config import AnalysisConfig
-from .exporter import HighlightExporter
-from .feature_extractor import FeatureExtractor
-from .models import Candidate, SegmentFeatures
-from .scorer import HighlightScorer
-from .separator import DemucsSeparator
-from .waveform import WaveformBuilder
+"""Public classes are imported on first use: importing a submodule must not load torch."""
+from importlib import import_module
 
-__all__ = [
-    "AnalysisConfig",
-    "Candidate",
-    "SegmentFeatures",
-    "SongAnalyzer",
-    "DemucsSeparator",
-    "FeatureExtractor",
-    "HighlightScorer",
-    "HighlightExporter",
-    "WaveformBuilder",
-    "build_analyzer",
-]
+_HOME = {
+    "SongAnalyzer": "analyzer",
+    "AnalysisConfig": "config",
+    "HighlightExporter": "exporter",
+    "FeatureExtractor": "feature_extractor",
+    "Candidate": "models",
+    "SegmentFeatures": "models",
+    "HighlightScorer": "scorer",
+    "DemucsSeparator": "separator",
+    "WaveformBuilder": "waveform",
+}
+__all__ = [*_HOME, "build_analyzer"]
 
 
-def build_analyzer(config: AnalysisConfig | None = None) -> SongAnalyzer:
+def __getattr__(name: str):
+    if name in _HOME:
+        return getattr(import_module(f".{_HOME[name]}", __name__), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def build_analyzer(config=None):
     """Assemble a fully wired ``SongAnalyzer`` with default components."""
+    from . import (AnalysisConfig, DemucsSeparator, FeatureExtractor, HighlightExporter,
+                   HighlightScorer, SongAnalyzer)
 
     config = config or AnalysisConfig()
 

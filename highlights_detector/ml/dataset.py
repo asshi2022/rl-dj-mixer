@@ -172,7 +172,7 @@ def build(n: int, root: Path = ML_ROOT, log=print) -> None:
     with ThreadPoolExecutor(1) as gpu:  # stems of the next track while this one is analysed
         ahead = {}
         for k, row in enumerate(todo):
-            for nxt in todo[k:k + 2]:
+            for nxt in todo[k:k + (2 if free_gb() > 3 else 1)]:
                 if nxt["track_id"] not in ahead:
                     ahead[nxt["track_id"]] = gpu.submit(_separate, nxt, tmp)
             if shutil.disk_usage(root).free < MIN_FREE_GB * 2 ** 30:
