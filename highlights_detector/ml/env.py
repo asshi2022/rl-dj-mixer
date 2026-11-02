@@ -8,6 +8,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .memory import is_low, wait_for_memory
+
 WORKERS = 6  # physical cores of the laptop; 8 workers were not faster
 TRACKS_OPEN = 24
 METRICS = ("harmonic_clash_penalty", "camelot_score", "energy_score", "spectral_score",
@@ -65,7 +67,15 @@ class Env:
         self.root = str(root)
         for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
             os.environ[name] = "1"  # inherited by the workers: one core each
+        self.workers = workers
         self.pool = ProcessPoolExecutor(workers, initializer=_quiet)
+
+    def step_aside(self, log=print) -> None:
+        """Between batches: when memory is short, stop the workers until there is enough."""
+        if is_low():
+            self.pool.shutdown()
+            wait_for_memory(log)
+            self.pool = ProcessPoolExecutor(self.workers, initializer=_quiet)
 
     def submit(self, a: str, b: str, actions: np.ndarray):
         return self.pool.submit(evaluate_pair, self.root, a, b, np.asarray(actions))

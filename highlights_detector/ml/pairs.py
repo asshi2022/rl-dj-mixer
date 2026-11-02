@@ -83,6 +83,7 @@ def collect(split: str, root: Path = ML_ROOT, count: int | None = None, log=prin
     t0 = time.time()
     with Env(root) as env:
         for s in range(start, n, CHUNK):
+            env.step_aside(log)
             chunk = range(s, min(n, s + CHUNK))
             tasks = [(*data.pairs[k], np.concatenate(
                 [actions[k], data.crossfade[k][None], data.dj_rules[k][None]])) for k in chunk]

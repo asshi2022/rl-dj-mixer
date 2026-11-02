@@ -21,6 +21,7 @@ from ..rl_dj.pitch import pitch_shift
 from ..rl_dj.recipe import KEY_SHIFTS, LANES
 from ..rl_dj.track_analysis import PROJECT_ROOT, SEARCH_SR, analyze_track, load_lanes
 from ..separator import write_stems
+from .memory import LowMemory, free_gb, is_low
 from .store import ML_ROOT, head_length, save_track
 
 FMA = PROJECT_ROOT / "data" / "fma"
@@ -176,6 +177,8 @@ def build(n: int, root: Path = ML_ROOT, log=print) -> None:
                     ahead[nxt["track_id"]] = gpu.submit(_separate, nxt, tmp)
             if shutil.disk_usage(root).free < MIN_FREE_GB * 2 ** 30:
                 raise RuntimeError(f"less than {MIN_FREE_GB} GB left on the disk")
+            if is_low():  # the models hold gigabytes: only ending the process frees them
+                raise LowMemory(f"{free_gb():.1f} GB free")
             try:
                 info = _store(row, ahead.pop(row["track_id"]).result(), root)
                 _append(index, INDEX_FIELDS, {**row, **info})

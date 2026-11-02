@@ -147,6 +147,7 @@ def ppo(policy: Policy, env: Env, train: dict, val: dict, folder: Path, seed: in
     t0, used = time.time(), 0
     order = rng.permutation(len(train["pairs"]))
     for update in range(cfg["updates"] + 1):
+        env.step_aside(log)
         val_reward = float("nan")
         if update % VAL_EVERY == 0 or update == cfg["updates"]:
             r, *_ = run_policy(policy, env, val, val_idx, greedy=True)
