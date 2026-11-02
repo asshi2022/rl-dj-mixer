@@ -47,3 +47,9 @@ STAGE2 = {
  "kool": "Kool W., van Hoof H., Welling M. Buy 4 REINFORCE Samples, Get a Baseline for Free! ICLR 2019 Workshop: Deep Reinforcement Learning Meets Structured Prediction, 2019.",
  "efron": "Efron B., Tibshirani R. J. An Introduction to the Bootstrap. New York: Chapman & Hall, 1993, 436 p.",
 }
+
+STAGE3 = {
+ "fastapi": f"FastAPI: documentation. URL: https://fastapi.tiangolo.com/ {SEEN}.",
+ "ytdlp": f"yt-dlp: a feature-rich command-line audio/video downloader. URL: https://github.com/yt-dlp/yt-dlp {SEEN}.",
+ "yttos": f"YouTube: Terms of Service. URL: https://www.youtube.com/static?gl=UA&template=terms {SEEN}.",
+}
