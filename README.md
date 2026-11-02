@@ -1,6 +1,6 @@
 # Highlights detector + RL DJ stitch
 
-Thesis project. Two parts share one package, `highlights_detector/`:
+Thesis project. Three parts share one package, `highlights_detector/`:
 
 - **Highlights detector** — finds the top-5 "highlight" moments of a song (vocal entries
   found with Demucs stems + Silero VAD, scored by a heuristic scorer).
@@ -9,8 +9,11 @@ Thesis project. Two parts share one package, `highlights_detector/`:
   key, per-bar profiles, entry/exit candidates), searches the transition recipe (exit point,
   drop of B, length, per-stem fades/EQ, key shift) against a listener-oriented reward, and
   renders one continuous track (44.1 kHz stereo). Outside the transition the original audio
-  files play. Later stages (playlist player, RL policy) are on the roadmap in
+  files play. The roadmap is in
   `docs/superpowers/specs/2026-10-20-rl-dj-stitch-and-roadmap-design.md`.
+- **Learned models** (`highlights_detector/ml/`) — a classifier that tells whether two songs
+  fit together and an RL agent (contextual bandit: imitation of logged recipes, then PPO) that
+  plans the transition in one try. The web mixer uses both.
 
 ## Install
 
@@ -47,6 +50,10 @@ downloads stop working, update yt-dlp: `pip install -U "yt-dlp[default]"`. YouTu
 not allow downloading: use it for local experiments only, and FMA tracks for anything shown
 or published.
 
+The page also suggests songs that go well after track A, shows how a transition is built, the
+results of the experiments (`/results.html`) and a blind listening test (`/listen.html`). The
+trained models are in `highlights_detector/ml/trained/`; without them the mixer uses the search.
+
 Research UI (Gradio; the "🎚 Stitch" tab holds the two-track stitch):
 
 ```bash
@@ -79,6 +86,23 @@ metadata (`fma_metadata.zip` from https://github.com/mdeff/fma, unpacked to
 ```bash
 venv/Scripts/python.exe scripts/download_fma_subset.py --target-gb 15   # -> data/fma/tracks
 ```
+
+## Training the models
+
+Needs the FMA tracks above. Everything in order (several hours, safe to stop and start again;
+data goes to `data/ml/`, the log to `data/ml/night.log`):
+
+```bash
+venv/Scripts/python.exe -m highlights_detector.ml.night --tracks 500
+venv/Scripts/python.exe -m highlights_detector.ml.summary       # export the models and results
+venv/Scripts/python.exe -m highlights_detector.ml.extra_tests   # more checks on the test split
+venv/Scripts/python.exe -m highlights_detector.ml.summary       # add those checks to the page
+venv/Scripts/python.exe -m highlights_detector.ml.listening     # clips for the listening test
+venv/Scripts/python.exe -m highlights_detector.ml.listening --results   # count the votes
+```
+
+The reports in `docs/reports/` are built by `figures_stage*.py` and `stage*.py` (need
+`python-docx`).
 
 ## Tests
 
