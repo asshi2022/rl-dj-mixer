@@ -26,3 +26,7 @@ Thumbs.db
 data/
 cache/
 tools/
+
+# Local tool settings and working notes
+.claude/
+docs/superpowers/
