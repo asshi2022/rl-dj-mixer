@@ -1,0 +1,50 @@
+[
+ {
+  "a": "CuzOH – Good Enough",
+  "b": "Michett – Planes",
+  "first_mix": 64.1,
+  "first_method": "agent",
+  "search": {
+   "choice": 36.7,
+   "total": 45.5,
+   "reward": 10.149
+  },
+  "agent": {
+   "choice": 2.7,
+   "total": 10.9,
+   "reward": 9.597
+  }
+ },
+ {
+  "a": "Broke For Free – Sidewalk Chalk",
+  "b": "Hexawe (Various Artists) – Ravetrap",
+  "first_mix": 70.7,
+  "first_method": "search",
+  "agent": {
+   "choice": 3.3,
+   "total": 29.7,
+   "reward": 7.408
+  },
+  "search": {
+   "choice": 25.7,
+   "total": 51.7,
+   "reward": 7.31
+  }
+ },
+ {
+  "a": "Michett – Version 2.83",
+  "b": "epsilon not – delete_me",
+  "first_mix": 99.8,
+  "first_method": "agent",
+  "search": {
+   "choice": 65.4,
+   "total": 119.4,
+   "reward": 8.343
+  },
+  "agent": {
+   "choice": 9.4,
+   "total": 54.4,
+   "reward": 8.137
+  }
+ }
+]

@@ -151,7 +151,7 @@ def parts():
     ax.axvline(0, color=AXIS, lw=1)
     span = max(abs(v) for v in delta.values())
     for y, k in enumerate(order):
-        ax.text(delta[k] + (.015 if delta[k] >= 0 else -.015) * span, y, comma(delta[k]), va="center",
+        ax.text(delta[k] + (.015 if delta[k] >= 0 else -.015) * span, y, comma(delta[k]).replace("−0,00", "0,00"), va="center",
                 ha="left" if delta[k] >= 0 else "right", fontsize=9.5, color=INK2)
     ax.set_yticks(range(len(order)), [PART_UA[k] for k in order], color=INK); ax.tick_params(axis="y", length=0)
     ax.margins(x=.12); ax.grid(axis="x", color=GRID, lw=.8)
@@ -191,7 +191,7 @@ def architecture():
            ("Рендер\nRubber Band, мікс", PALE, BLUE)]
     for k, (text, fc, ec) in enumerate(low):
         x = .1 + k * 2.625
-        box(ax, x, .5, 2.3, 1.5, text, fc=fc, ec=ec, size=9)
+        box(ax, x, .5, 2.3, 1.5, text, fc=fc, ec=ec, size=8)
         arrow(ax, (x + 1.15, 3.0), (x + 1.15, 2.0))
     arrow(ax, (5.9, 5.2), (5.9, 4.2)); arrow(ax, (7.1, 4.2), (7.1, 5.2))
     save(fig, "architecture")

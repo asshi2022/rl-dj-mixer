@@ -14,7 +14,10 @@ Thesis project. Three parts share one package, `highlights_detector/`:
 - **Learned models** (`highlights_detector/ml/`) — a classifier that tells whether two songs
   fit together and an RL agent (contextual bandit: a policy that learns from a critic
   fitted on rendered transitions) that
-  plans the transition in one try. The web mixer uses both.
+  plans the transition. On 400 pairs of unseen artists one recipe of the agent earns 7.72
+  points, written DJ rules 7.07, the best of 30 random recipes 8.06; the web mixer renders 10
+  of the agent's recipes and keeps the best. The classifier is right on 87 % of the pairs. The
+  points come from our own formula; listeners have not judged the transitions yet.
 
 ## Install
 
@@ -102,8 +105,8 @@ venv/Scripts/python.exe -m highlights_detector.ml.listening     # clips for the 
 venv/Scripts/python.exe -m highlights_detector.ml.listening --results   # count the votes
 ```
 
-The reports in `docs/reports/` are built by `figures_stage*.py` and `stage*.py` (need
-`python-docx`).
+The reports in `docs/reports/` are built by `figures_stage*.py`, `tempo_check.py` and
+`stage*.py` (need `python-docx`).
 
 ## Tests
 

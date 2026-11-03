@@ -93,6 +93,7 @@ class Report:
         return "[" + ", ".join(map(str, sorted(nums))) + "]"
 
     def _inline(self, p, text, size=None, bold=None, like=None):
+        text = text.replace(" %", "\u00a0%")  # a number and its % stay on one line
         for part in MARK.split(text):
             if not part:
                 continue
