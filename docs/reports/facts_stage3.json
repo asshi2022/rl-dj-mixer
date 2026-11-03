@@ -1,0 +1,30 @@
+{
+ "delta": {
+  "harmonic_clash_penalty": 0.1546739637851715,
+  "camelot_score": -0.009999990463256836,
+  "energy_score": -0.01520499587059021,
+  "spectral_score": 0.0075193047523498535,
+  "loudness_score": -0.014021873474121094,
+  "dip_penalty": -0.12841425836086273,
+  "vocal_overlap_penalty": -0.006485394202172756,
+  "bass_overlap_penalty": -0.001229069457622245,
+  "highlight_bonus": 0.045432209968566895,
+  "intent_bonus": 0.5621001720428467,
+  "exit_score": 0.003626793622970581,
+  "key_shift_cost": 0.018000000715255735
+ },
+ "decisions": {
+  "lengths": {
+   "4": 0.385,
+   "8": 0.3375,
+   "16": 0.2775
+  },
+  "shifts": {
+   "-1": 0.215,
+   "0": 0.5475,
+   "1": 0.2375
+  },
+  "distinct_recipes": 400,
+  "pairs": 400
+ }
+}

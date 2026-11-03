@@ -342,7 +342,7 @@ function drawPlan(state) {
   }
   $("fades").setAttribute("viewBox", `0 0 ${left + width + 12} ${base + 14}`);
   $("fades").replaceChildren(...drawing);
-  const by = { agent: "Planned by the trained agent", search: "The best of 120 variants" }[state.method] || "Transition";
+  const by = { agent: "Planned by the trained agent, the best of its 10 ideas", search: "The best of 120 variants" }[state.method] || "Transition";
   $("parts").caption.textContent = `${by}, ${mix.reward.toFixed(1)} points`;
   $("parts").tBodies[0].replaceChildren(...Object.entries(SCORES).filter(([key]) => mix.parts[key] !== null && key in mix.parts)
     .map(([key, name]) => {

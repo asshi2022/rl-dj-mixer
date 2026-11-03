@@ -19,6 +19,7 @@ from .audio_files import TrackError, read_json, write_json
 KEEP_MIXES = 20
 WAVE_BINS = 900
 N_SAMPLES = 120
+AGENT_TRIES = 10  # on the test pairs its best of 10 beats the best of 30 random recipes
 DOWNLOAD_SHARE = 0.15  # both tracks' downloads fill 0..0.15, the engine 0.15..0.97
 ENGINE_END = 0.97
 METHODS = ("agent", "search")
@@ -94,7 +95,7 @@ def _stitch(path_a: str, path_b: str, progress, method: str = "search"):
     if method == "agent":
         from ..ml.serve import Agent
 
-        propose = Agent()
+        propose = Agent(tries=AGENT_TRIES)
     return stitch_tracks(path_a, path_b, n_samples=N_SAMPLES, progress=progress, propose=propose,
                          match_loudness=True)
 
