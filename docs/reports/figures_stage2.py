@@ -9,6 +9,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
+from matplotlib.ticker import ScalarFormatter
 
 from figures_stage1 import AXIS, BLUE, GRID, INK, INK2, ORANGE, PALE, ROOT, arrow, box, canvas
 
@@ -33,6 +34,10 @@ facts: dict = {}
 
 
 def save(fig, name):
+    for ax in fig.axes:  # decimal commas
+        for axis in (ax.xaxis, ax.yaxis):
+            if isinstance(axis.get_major_formatter(), ScalarFormatter):
+                axis.set_major_formatter(lambda v, _: f"{v:g}".replace(".", ",").replace("-", "−"))
     fig.savefig(OUT / f"{name}.png", facecolor="white")
     plt.close(fig)
 
@@ -40,6 +45,8 @@ def save(fig, name):
 def load():
     index = pd.read_csv(DATA / "index.csv")
     rejected = pd.read_csv(DATA / "rejected.csv")
+    genre = pd.read_csv(ROOT / "data" / "fma" / "manifest.csv").set_index("track_id").genre_top
+    rejected["genre_top"] = rejected.track_id.map(genre)
     pairs = {s: dict(np.load(DATA / f"pairs_{s}.npz")) for s in SPLIT}
     return index, rejected, pairs
 
@@ -67,6 +74,7 @@ def distributions(index, rejected):
                  split={s: int((index.split == s).sum()) for s in SPLIT},
                  split_artists={s: int(index[index.split == s].artist.nunique()) for s in SPLIT},
                  genres={g: int((index.genre_top == g).sum()) for g in GENRE},
+                 rejected_share={g: float((rejected.genre_top == g).sum() / ((rejected.genre_top == g).sum() + (index.genre_top == g).sum())) for g in GENRE},
                  reasons=rejected.reason.value_counts().to_dict(),
                  exits_mean=float(index.n_exits.mean()), entries_mean=float(index.n_entries.mean()))
 
@@ -112,7 +120,8 @@ def rewards(pairs):
         ax.hist(v, bins=bins, density=True, histtype="stepfilled", color=c, alpha=.22)
         ax.hist(v, bins=bins, density=True, histtype="step", color=c, lw=1.8, label=name)
     ax.axvline(cut, color=INK, lw=1.2, ls=(0, (4, 3)))
-    ax.text(cut, .97, f" поріг мітки {cut:.2f}".replace(".", ","), transform=ax.get_xaxis_transform(), va="top", fontsize=10)
+    ax.text(cut - .06, .62, f"поріг мітки\n{cut:.2f}".replace(".", ","), transform=ax.get_xaxis_transform(), va="top",
+            ha="right", fontsize=10, bbox=dict(fc="white", ec="none", pad=2, alpha=.85))
     ax.set_xlabel("Винагорода"); ax.set_ylabel("Частка (густина)"); ax.grid(axis="y", color=GRID, lw=.8)
     ax.legend(loc="upper left", frameon=False)
     save(fig, "rewards")
