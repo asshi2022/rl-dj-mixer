@@ -113,7 +113,7 @@ function drawList(tracks) {
     });
     const row = el("li", {},
       el("div", { className: "words" }, title, el("div", { className: "by", textContent: byline(track) })),
-      ...(track.chance === undefined ? [] : [el("div", { className: "chance", textContent: `${Math.round(track.chance * 100)}% match` })]),
+      ...(track.chance === undefined ? [] : [el("div", { className: "chance", textContent: `${Math.min(99, Math.round(track.chance * 100))}% match` })]),
       el("div", { className: "set" }, ...set));
     if (youtube) row.prepend(el("img", { src: `https://i.ytimg.com/vi/${track.id}/mqdefault.jpg`, alt: "", loading: "lazy" }));
     return row;
@@ -164,7 +164,7 @@ async function advise(mine) {
       if (found.ready) {
         drawList(found.tracks);
         $("note").textContent = found.tracks.length
-          ? "Prepared songs that should join A best. The match is the classifier's estimate."
+          ? "Prepared songs that should join A best. The match is the classifier's estimate; among equals, songs of a close tempo come first."
           : "There are no prepared songs on this computer.";
         return;
       }
@@ -296,7 +296,7 @@ function facts(mix) {
   return [
     `A plays at ${mix.a.bpm} BPM in ${mix.a.key}, B at ${mix.b.bpm} BPM in ${mix.b.key}.`,
     `The transition starts at ${clock(mix.transition_start)} and lasts ${mix.bars} bars.`,
-    mix.beatmatched ? "The beats are matched." : "The tempos are too far apart to match, so it is a short blend.",
+    mix.beatmatched ? "The beats are matched." : "The beats could not be matched here, so it is a short blend.",
     shift ? `B is moved ${shift > 0 ? "up" : "down"} ${steps} to fit A.` : "",
   ].filter(Boolean).join(" ");
 }

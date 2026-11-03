@@ -91,12 +91,14 @@ class Suggester:
             values, names = pair_features(ctx, top_pairs(ctx, 1))
             if names != self.features:
                 raise RuntimeError("the classifier was trained on other features")
-            rows.append((row, b))
+            rows.append((row, b, ctx.beatmatched))
             x.append(values)
         if not rows:
             return []
         chance = self.model.predict_proba(np.array(x))[:, 1]
-        order = np.argsort(-chance, kind="stable")[:limit]
+        # the chance says little about tempo: among equals, songs that can be beat-matched first
+        order = sorted(range(len(rows)), key=lambda k: (-min(0.99, round(chance[k], 2)), not rows[k][2],
+                                                        -chance[k]))[:limit]
         return [{**rows[k][0], "path": rows[k][1].path, "chance": float(chance[k])}
                 for k in order]
 

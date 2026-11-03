@@ -70,6 +70,22 @@ def test_suggestions_are_ranked_and_skip_the_track_itself_and_nd(track_factory, 
     assert found[0]["chance"] > found[1]["chance"]
 
 
+class AlwaysSure:
+    def predict_proba(self, x):
+        return np.tile([0.0, 1.0], (len(x), 1))
+
+
+def test_among_equal_suggestions_a_close_tempo_comes_first(track_factory, tmp_path):
+    a = track_factory(name="a", bpm=120.0)
+    _, names = pair_features(serve.light_context(a, a), [(0, 0)])
+    joblib.dump({"model": AlwaysSure(), "features": names}, tmp_path / "compat.joblib")
+    (tmp_path / "index.csv").write_text("track_id,license\n", encoding="utf-8")
+    suggester = serve.Suggester(tmp_path, tmp_path)
+    suggester.tracks = [({"title": t}, track_factory(name=t, bpm=bpm))
+                        for t, bpm in (("far", 150.0), ("near", 122.0))]
+    assert [t["title"] for t in suggester.after(a)] == ["near", "far"]
+
+
 def test_export_takes_the_best_agent_on_validation(pair, tmp_path):
     ctx = serve.light_context(*pair)
     for name, value in (("critic_0", 1.0), ("awr+ppo_1", 3.0), ("awr_0", None)):
