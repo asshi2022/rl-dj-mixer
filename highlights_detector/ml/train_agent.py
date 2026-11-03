@@ -1,9 +1,11 @@
-"""Train and test the RL agent (contextual bandit).
+"""Train and test the RL agent (contextual bandit) in three ways.
 
-1. Warm start on the reward log of random recipes: advantage-weighted regression.
-2. PPO on fresh transitions: the agent proposes a few recipes per pair, the environment
-   renders and scores them. Baseline of a recipe = mean reward of the pair's other recipes,
-   so easy and hard pairs weigh the same.
+awr      imitation of the reward log of random recipes: advantage-weighted regression.
+awr+ppo  after it, PPO on fresh transitions: the agent proposes a few recipes per pair, the
+         environment renders and scores them. Baseline of a recipe = mean reward of the pair's
+         other recipes, so easy and hard pairs weigh the same.
+critic   the policy learns from a critic fitted on the log and corrected by rendering the
+         agent's own recipes (critic.py).
 Validation picks the checkpoint; the test split is used once, at the end.
 
     python -m highlights_detector.ml.train_agent --seeds 0 1 2
@@ -28,8 +30,9 @@ from .store import ML_ROOT
 AWR_EPOCHS = 60
 AWR_BETA = 0.5  # temperature: reward points above the pair's mean
 PER_PAIR = 4  # recipes per pair in a PPO batch
-PPO = dict(updates=100, pairs=80, epochs=6, minibatch=80, clip=0.2, lr=3e-4,
-           entropy=0.003, target_kl=0.05)
+# wide limits: the ratio is a product over 44 decisions, the usual 0.2 and 0.05 froze the agent
+PPO = dict(updates=100, pairs=80, epochs=6, minibatch=80, clip=0.5, lr=1e-3,
+           entropy=0.003, target_kl=1.0)
 VAL_EVERY = 5
 VAL_PAIRS = 150
 
@@ -206,8 +209,10 @@ def load_policy(path: Path) -> Policy:
 
 
 def train(root: Path = ML_ROOT, seeds=(0, 1, 2), log=print, **overrides) -> None:
+    from . import critic
+
     logged, val = load_log(root, "train"), _combos_as_objects(load_log(root, "val"))
-    for variant, warm in (("awr+ppo", True), ("ppo", False)):
+    for variant in ("critic", "awr+ppo"):
         for seed in seeds:
             folder = root / "models" / "agent" / f"{variant}_{seed}"
             if (folder / "done").exists():
@@ -215,14 +220,18 @@ def train(root: Path = ML_ROOT, seeds=(0, 1, 2), log=print, **overrides) -> None
             folder.mkdir(parents=True, exist_ok=True)
             torch.manual_seed(seed)
             policy = Policy(logged["x"].shape[-1])
-            if warm:
-                warm_start(policy, logged, seed, log)
-                only = root / "models" / "agent" / f"awr_{seed}"  # what imitation alone gives
-                only.mkdir(exist_ok=True)
-                torch.save({"state": policy.state_dict(), "update": 0, "val_reward": None,
-                            "names": [str(n) for n in logged["names"]]}, only / "policy.pt")
-            else:
+            if variant == "critic":
                 policy.fit_scaler(*_tensors(logged))
+                pairs = fresh_pairs(root, critic.CFG["rounds"] * critic.CFG["pairs"], seed)
+                with Env(root) as env:
+                    critic.train(policy, env, logged, pairs, val, folder, seed, log)
+                (folder / "done").write_text("")
+                continue
+            warm_start(policy, logged, seed, log)
+            only = root / "models" / "agent" / f"awr_{seed}"  # what imitation alone gives
+            only.mkdir(exist_ok=True)
+            torch.save({"state": policy.state_dict(), "update": 0, "val_reward": None,
+                        "names": [str(n) for n in logged["names"]]}, only / "policy.pt")
             cfg = {**PPO, **overrides}
             pairs = fresh_pairs(root, cfg["updates"] * cfg["pairs"] // 2, seed)
             with Env(root) as env:

@@ -72,7 +72,7 @@ def test_suggestions_are_ranked_and_skip_the_track_itself_and_nd(track_factory, 
 
 def test_export_takes_the_best_agent_on_validation(pair, tmp_path):
     ctx = serve.light_context(*pair)
-    for name, value in (("ppo_0", 1.0), ("awr+ppo_1", 3.0), ("awr_0", None)):
+    for name, value in (("critic_0", 1.0), ("awr+ppo_1", 3.0), ("awr_0", None)):
         _save_policy(tmp_path / "models" / "agent" / name, ctx, value, seed=len(name))
     (tmp_path / "models" / "compat.joblib").write_bytes(b"x")
     assert serve.export(tmp_path, tmp_path / "out") == "awr+ppo_1"

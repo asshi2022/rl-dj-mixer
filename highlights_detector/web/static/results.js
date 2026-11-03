@@ -5,7 +5,7 @@ const NS = "http://www.w3.org/2000/svg";
 const NAMES = {
   "agent awr+ppo": "Agent: imitation, then PPO",
   "agent awr": "Agent: imitation only",
-  "agent ppo": "Agent: PPO from scratch",
+  "agent critic": "Agent with a critic",
   "agent awr+ppo, foreign context": "Agent shown other songs",
   "one random recipe": "One random recipe",
   "crossfade": "Plain crossfade",
@@ -174,9 +174,8 @@ function show({ dataset, classifier, agent, extra }) {
     $("tries-chart").closest("figure").hidden = true;
   }
   lineChart("curve-chart", Object.entries(agent.curves).map(([name, points]) => {
-    const warm = name.startsWith("awr");
-    return { name: `${warm ? "Started from imitation" : "Started from zero"}, run ${Number(name.split("_")[1]) + 1}`,
-             label: warm ? "Started from imitation" : "Started from zero", kind: warm ? "a" : "b", points };
+    const critic = name.startsWith("critic"), label = critic ? "With a critic" : "Imitation, then PPO";
+    return { name: `${label}, run ${Number(name.split("_")[1]) + 1}`, label, kind: critic ? "a" : "b", points };
   }), { xName: "Transitions rendered for training", yName: "points", width: window.innerWidth < 720 ? 560 : 1080, height: 340 });
 
   const best = classifier.models[classifier.chosen].test;

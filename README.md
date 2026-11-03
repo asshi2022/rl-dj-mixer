@@ -12,7 +12,8 @@ Thesis project. Three parts share one package, `highlights_detector/`:
   files play. The roadmap is in
   `docs/superpowers/specs/2026-10-20-rl-dj-stitch-and-roadmap-design.md`.
 - **Learned models** (`highlights_detector/ml/`) — a classifier that tells whether two songs
-  fit together and an RL agent (contextual bandit: imitation of logged recipes, then PPO) that
+  fit together and an RL agent (contextual bandit: a policy that learns from a critic
+  fitted on rendered transitions) that
   plans the transition in one try. The web mixer uses both.
 
 ## Install

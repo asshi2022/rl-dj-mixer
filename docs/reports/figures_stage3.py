@@ -25,7 +25,7 @@ MODEL_UA = {"logistic regression": "Логістична регресія", "ran
             "pre-score rule": "Правило без навчання"}
 METHOD_UA = {"one random recipe": "Випадковий рецепт", "crossfade": "Кросфейд", "DJ rules": "Правила діджея",
              "best of 10 random": "Найкращий з 10 випадкових", "best of 30 random": "Найкращий з 30 випадкових",
-             "agent awr": "Агент: лише імітація", "agent ppo": "Агент: PPO з нуля",
+             "agent awr": "Агент: лише імітація", "agent critic": "Агент із критиком",
              "agent awr+ppo": "Агент: імітація, потім PPO"}
 MORE_UA = {"exit_bars_left": "тактів після виходу", "entry_bars_before": "тактів до входу", "bpm_a": "темп A",
            "bpm_b": "темп B", "n_exits": "кількість виходів", "n_entries": "кількість входів",
@@ -119,9 +119,9 @@ def curves():
     fig, ax = plt.subplots(figsize=(7.4, 3.5))
     for name, points in R["agent"]["curves"].items():
         x, y = np.array(points).T
-        warm = name.startswith("awr")
-        ax.plot(x / 1000, y, color=BLUE if warm else ORANGE, lw=1.7, ls="-" if warm else (0, (5, 1.5)),
-                label=("початок з імітації" if warm else "початок з нуля") if name.endswith("_0") else None)
+        critic = name.startswith("critic")
+        ax.plot(x / 1000, y, color=BLUE if critic else ORANGE, lw=1.7, ls="-" if critic else (0, (5, 1.5)),
+                label=("агент із критиком" if critic else "імітація, потім PPO") if name.endswith("_0") else None)
     ax.set_xlabel("Оцінено переходів, тис."); ax.set_ylabel("Винагорода на валідації"); ax.grid(axis="y", color=GRID, lw=.8)
     ax.legend(frameon=False, loc="lower right")
     save(fig, "curves")
